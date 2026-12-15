@@ -1,0 +1,210 @@
+"""
+Protocol tests: both discovery modes over memory, Streamable HTTP and stdio (R3, R5-R8)
+
+Each test pins its mode; see tests/protocol.py.
+"""
+
+import base64
+import io
+import json
+import logging
+import re
+import zipfile
+
+import pytest
+
+from .conftest import DISCOVERY_MODES, DISCOVERY_TOOLS, PANDOC_TOOLS, requires_pandoc
+from .protocol import BASE_URL, TRANSPORTS, call, connect, make_server, protocol
+
+pytestmark = [protocol, requires_pandoc]
+
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+@pytest.mark.parametrize("transport", TRANSPORTS)
+async def test_lists_tools(app_config, transport, mode):
+    async with connect(app_config, transport, mode) as conn:
+        names = {t.name for t in await conn.client.list_tools()}
+    assert names == (PANDOC_TOOLS if mode == "eager" else DISCOVERY_TOOLS)
+
+
+# ------------------------------------------------------------------ R5 · proxied equals direct
+
+MARKDOWN = "# Title\n\nSome *emphasis* and a list:\n\n- one\n- two\n"
+DOC_ID = re.compile(r"\b[0-9a-f]{32}\b")
+UPLOAD_TOKEN = re.compile(r"/upload/[A-Za-z0-9_-]+")
+
+
+def normalized(result) -> dict:
+    """The result with per-call values replaced: ids, upload tokens, and the docx blob by its
+    word/document.xml (the zip carries creation times)"""
+    dumped = result.model_dump(mode="json", by_alias=True, exclude_none=True)
+    for block in dumped["content"]:
+        resource = block.get("resource", {})
+        if "blob" in resource:
+            data = base64.b64decode(resource["blob"])
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                resource["blob"] = z.read("word/document.xml").decode()
+    text = UPLOAD_TOKEN.sub("/upload/<token>", DOC_ID.sub("<id>", json.dumps(dumped)))
+    return {key: value for key, value in json.loads(text).items()
+            if key in ("content", "structuredContent", "isError")}
+
+
+async def both_ways(client, name, args):
+    direct = await client.call_tool_mcp(name, args)
+    proxied = await call(client, "dynamic", name, args)
+    return direct, proxied
+
+
+PARITY_CASES = {
+    "html text": ("convert_document", {"contents": MARKDOWN, "output_format": "html"}),
+    "docx resource": ("convert_document", {"contents": MARKDOWN, "output_format": "docx"}),
+    "inline false": ("convert_document",
+                     {"contents": MARKDOWN, "output_format": "odt", "inline": False}),
+    "list_assets": ("list_assets", {}),
+    "bad format": ("convert_document", {"contents": "x", "output_format": "nonsense"}),
+    "unknown document": ("get_document", {"document": "0" * 32}),
+    "unknown upload": ("check_upload", {"upload_id": "nope"}),
+}
+
+
+@pytest.mark.parametrize("transport", ["memory", "http"])
+@pytest.mark.parametrize("case", PARITY_CASES)
+async def test_proxied_equals_direct(app_config, transport, case):
+    name, args = PARITY_CASES[case]
+    async with connect(app_config, transport, "dynamic") as conn:
+        direct, proxied = await both_ways(conn.client, name, args)
+    assert direct.is_error is (case in ("bad format", "unknown document", "unknown upload"))
+    assert normalized(proxied) == normalized(direct)
+
+
+@pytest.mark.parametrize("transport", ["memory", "http"])
+async def test_proxied_equals_direct_get_document(app_config, transport):
+    async with connect(app_config, transport, "dynamic") as conn:
+        made = await conn.client.call_tool_mcp("convert_document", {
+            "contents": MARKDOWN, "output_format": "docx"})
+        args = {"document": made.structured_content["id"]}
+        direct, proxied = await both_ways(conn.client, "get_document", args)
+    assert direct.is_error is False
+    assert normalized(proxied) == normalized(direct)
+
+
+async def test_proxied_equals_direct_uploads(app_config):
+    async with connect(app_config, "http", "dynamic") as conn:
+        direct, proxied = await both_ways(conn.client, "create_upload_link", {"max_files": 2})
+        assert direct.is_error is False
+        assert normalized(proxied) == normalized(direct)
+
+        url = direct.structured_content["upload_url"].removeprefix(BASE_URL)
+        assert (await conn.http.post(url, files={"file": ("a.md", b"# Hi")})).status_code == 200
+        args = {"upload_id": direct.structured_content["upload_id"]}
+        direct, proxied = await both_ways(conn.client, "check_upload", args)
+    assert direct.is_error is False and direct.structured_content["files"]
+    assert proxied.model_dump() == direct.model_dump()
+
+
+# ------------------------------------------------------------------ R6 · exact-name search
+
+@pytest.mark.parametrize("transport", ["memory", "http"])
+async def test_exact_name_search(app_config, transport):
+    app_config.server.tool_search_max_results = 1
+    async with connect(app_config, transport, "dynamic") as conn:
+        for name in sorted(PANDOC_TOOLS):
+            found = await conn.client.call_tool_mcp("search_tools", {"query": name})
+            assert found.is_error is False, name
+            assert [t["name"] for t in found.structured_content["result"]] == [name]
+
+
+# ------------------------------------------------------------------ R7 · authentication
+
+def rpc(method: str, params: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+
+
+MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
+
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+async def test_http_without_token_refuses_to_start(app_config, mode):
+    app_config.server.tool_discovery = mode
+    server = make_server(app_config, mode="http", auth=True, token=None)
+    with pytest.raises(ValueError, match="PANDOC_MCP_TOKEN must be set"):
+        server.create_asgi_app()
+
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+async def test_http_rejects_missing_and_wrong_tokens(app_config, mode):
+    async with connect(app_config, "http", mode) as conn:
+        requests = [rpc("tools/list", {}),
+                    rpc("tools/call", {"name": "search_tools", "arguments": {"query": "convert"}})]
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            for body in requests:
+                response = await conn.http.post("/mcp", json=body,
+                                                headers={**MCP_HEADERS, **headers})
+                assert response.status_code == 401, (headers, body["method"])
+        # the client connected with the right token works
+        assert await conn.client.list_tools()
+        if mode == "dynamic":
+            found = await conn.client.call_tool_mcp("search_tools", {"query": "convert_document"})
+            assert found.is_error is False
+
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+async def test_no_auth_serves_without_token_and_warns(app_config, mode, caplog):
+    with caplog.at_level(logging.WARNING):
+        async with connect(app_config, "http", mode, token=None, auth=False) as conn:
+            names = {t.name for t in await conn.client.list_tools()}
+    assert names == (PANDOC_TOOLS if mode == "eager" else DISCOVERY_TOOLS)
+    assert "Authentication is disabled" in caplog.text
+
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+async def test_stdio_needs_no_token(app_config, mode):
+    async with connect(app_config, "stdio", mode, token=None) as conn:
+        result = await call(conn.client, mode, "list_assets", {})
+    assert result.is_error is False
+
+
+# ------------------------------------------------------------------ R8 · both transports
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+@pytest.mark.parametrize("transport", TRANSPORTS)
+async def test_conversions_on_every_transport(app_config, transport, mode):
+    async with connect(app_config, transport, mode) as conn:
+        html = await call(conn.client, mode, "convert_document", {
+            "contents": MARKDOWN, "output_format": "html", "standalone": False})
+        docx = await call(conn.client, mode, "convert_document", {
+            "contents": MARKDOWN, "output_format": "docx"})
+    assert html.is_error is False and docx.is_error is False
+    assert "<em>emphasis</em>" in html.content[1].text
+    assert html.structured_content["filename"] == "document.html"
+    resource = docx.content[1].resource
+    assert resource.mime_type.endswith("wordprocessingml.document")
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(resource.blob))) as z:
+        assert "emphasis" in z.read("word/document.xml").decode()
+    assert docx.structured_content["filename"] == "document.docx"
+
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+async def test_upload_flow_and_download_over_http(app_config, mode):
+    async with connect(app_config, "http", mode) as conn:
+        link = await call(conn.client, mode, "create_upload_link", {"max_files": 1})
+        assert link.is_error is False
+        url = link.structured_content["upload_url"].removeprefix(BASE_URL)
+        uploaded = await conn.http.post(url, files={"file": ("notes.md", MARKDOWN.encode())})
+        assert uploaded.status_code == 200
+        checked = await call(conn.client, mode, "check_upload", {
+            "upload_id": link.structured_content["upload_id"], "wait_s": 5})
+        [stored] = checked.structured_content["files"]
+        assert stored["filename"] == "notes.md"
+        converted = await call(conn.client, mode, "convert_document", {
+            "document": stored["id"], "output_format": "html", "inline": False})
+        download = await conn.http.get(
+            converted.structured_content["url"].removeprefix(BASE_URL))
+    assert download.status_code == 200 and "<em>emphasis</em>" in download.text
+
+
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+async def test_upload_link_refused_on_stdio(app_config, mode):
+    async with connect(app_config, "stdio", mode) as conn:
+        result = await call(conn.client, mode, "create_upload_link", {})
+    assert result.is_error is True and "input_path instead" in result.content[0].text

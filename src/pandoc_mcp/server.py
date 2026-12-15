@@ -49,6 +49,26 @@ epub, pptx, latex, rst, typst, asciidoc, ipynb and more).
   ids for document or resources. Links are upload-only, expire in minutes and accept a
   limited number of files; never ask the user for the server's token.
 - get_document fetches any stored document again.
+- Download URLs work without the server's token: treat them as shared secrets and give them
+  only to the user who asked for the file.
+"""
+
+# Initialize-time text in dynamic discovery mode, where INSTRUCTIONS sit behind get_instructions:
+# the workflow and the safety rules a client must not miss even if it never calls it.
+BOOTSTRAP_INSTRUCTIONS = """Converts documents between formats with Pandoc. Its tools are not listed in full. To use them:
+
+1. Call get_instructions before your first tool call to receive the detailed usage guidance.
+2. Call search_tools with the task, or a tool's exact name, to find the tool you need.
+3. Call call_tool with the tool's name and arguments to run it.
+
+Workflow: convert_document stores every result and returns its id and download URL; pass
+inline=false when you only need the URL. For files you cannot pass inline, call
+create_upload_link, give the link to the user (or run its curl command), then call check_upload
+to get the uploaded document ids.
+
+Rules: pass the names list_assets shows for filters, defaults, reference documents and templates,
+never paths. Never ask the user for the server's token; give them an upload link instead.
+Download URLs work without the token: treat them as shared secrets.
 """
 
 
@@ -72,6 +92,10 @@ class PandocMCPServer(BaseMCPServer):
     @property
     def instructions(self) -> str:
         return INSTRUCTIONS
+
+    def bootstrap_instructions(self) -> str:
+        """The dynamic-mode initialize text: workflow and safety rules stay visible (R4)"""
+        return BOOTSTRAP_INSTRUCTIONS
 
     def create_auth_provider(self) -> TokenVerifier | None:
         token = self.pandoc_config.token

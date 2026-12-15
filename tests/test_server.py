@@ -9,23 +9,15 @@ import httpx
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
-from pydantic import SecretStr
 
-from pandoc_mcp.server import PandocMCPServer
-from pandoc_mcp.service import PandocMCPService
+from pandoc_mcp.server import INSTRUCTIONS
 
-from .conftest import requires_pandoc, requires_xelatex
+from .conftest import DISCOVERY_TOOLS, PANDOC_TOOLS, requires_pandoc, requires_xelatex
+from .protocol import call, make_server
 
 pytestmark = requires_pandoc
 
 MARKDOWN = "# Title\n\nSome *emphasis* and a list:\n\n- one\n- two\n"
-
-
-def make_server(app_config, mode="stdio", auth=True, token=None):
-    app_config.server.transport = mode
-    app_config.server.auth_enabled = auth
-    app_config.pandoc.token = SecretStr(token) if token else None
-    return PandocMCPServer(app_config.server, PandocMCPService(app_config))
 
 
 @pytest.fixture
@@ -44,12 +36,31 @@ def docx_text(data: bytes) -> str:
         return z.read("word/document.xml").decode()
 
 
-async def test_tools_and_instructions(server):
+async def test_tools_and_instructions(server, tool_discovery):
     async with Client(server.create_mcp_app()) as client:
         names = {t.name for t in await client.list_tools()}
-        assert names == {"convert_document", "get_document", "list_assets", "check_upload",
-                         "create_upload_link"}
-        assert "contents_base64" in client.instructions
+        if tool_discovery == "eager":
+            assert names == PANDOC_TOOLS
+            assert "contents_base64" in client.instructions
+        else:
+            assert names == DISCOVERY_TOOLS
+            full = await client.call_tool("get_instructions", {})
+            assert "contents_base64" in full.content[0].text
+
+
+async def test_bootstrap_instructions(server, tool_discovery):
+    """Dynamic mode keeps the workflow and safety rules in the initialize text (R4)"""
+    async with Client(server.create_mcp_app()) as client:
+        if tool_discovery == "eager":
+            assert client.instructions == INSTRUCTIONS
+            return
+        text = client.instructions
+        for phrase in ("get_instructions", "inline=false", "create_upload_link", "check_upload",
+                       "never paths", "Never ask the user for the server's token",
+                       "shared secrets"):
+            assert phrase in text, phrase
+        full = await client.call_tool("get_instructions", {})
+        assert full.content[0].text == INSTRUCTIONS
 
 
 async def test_markdown_to_html_inline(server):
@@ -287,3 +298,40 @@ async def test_resources_reject_duplicates(server):
         with pytest.raises(ToolError, match="Two resources are named 'chart.png'"):
             await client.call_tool("convert_document", {
                 "contents": "x", "output_format": "html", "resources": [first.id, second.id]})
+
+
+# Security limits #2 keeps, called the way a client in the suite's mode would (R8)
+
+@requires_xelatex
+async def test_tex_cannot_read_server_files(server, tool_discovery):
+    async with Client(server.create_mcp_app()) as client:
+        result = await call(client, tool_discovery, "convert_document", {
+            "contents": "Text.\n\n\\input{/etc/passwd}\n", "output_format": "pdf"})
+    assert result.is_error is True
+    assert "outside its own directory" in result.content[0].text
+
+
+async def test_timeout_is_enforced(server, tool_discovery):
+    server.service.pandoc.runner.timeout_s = 0.01
+    async with Client(server.create_mcp_app()) as client:
+        result = await call(client, tool_discovery, "convert_document", {
+            "contents": MARKDOWN, "output_format": "docx"})
+    assert result.is_error is True and "did not finish" in result.content[0].text
+
+
+async def test_max_input_bytes_is_enforced(server, tool_discovery):
+    server.service.pandoc.config.max_input_bytes = 1024
+    async with Client(server.create_mcp_app()) as client:
+        result = await call(client, tool_discovery, "convert_document", {
+            "contents": "x" * 2000, "output_format": "html"})
+    assert result.is_error is True and "larger than 1024" in result.content[0].text
+
+
+@pytest.mark.parametrize("field, value", [
+    ("filters", ["../../bin/sh"]), ("defaults", "/etc/passwd"), ("template", "../x"),
+])
+async def test_asset_names_are_not_paths(server, tool_discovery, field, value):
+    async with Client(server.create_mcp_app()) as client:
+        result = await call(client, tool_discovery, "convert_document", {
+            "contents": "x", "output_format": "html", field: value})
+    assert result.is_error is True and "not a path" in result.content[0].text

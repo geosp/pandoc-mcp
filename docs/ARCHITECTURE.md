@@ -39,14 +39,17 @@ installed there.
 
 ## Code layers
 
-The server is built on [mcp-service-kit](https://github.com/geosp/mcp-service-kit), which
-provides the stdio/HTTP transports, the CLI (`--mode`, `--port`, `--no-auth`) and env-based
-config. Only the outer layer imports MCP.
+The server is built on [mcp-service-kit](https://github.com/geosp/mcp-service-kit) v0.4.0,
+which provides the stdio/HTTP transports, the CLI (`--mode`, `--port`, `--no-auth`,
+`--tool-discovery`), env-based config, tool discovery and output validation. In `dynamic`
+discovery (the default) the kit hides the tools behind `search_tools`, `call_tool` and
+`get_instructions`, and sends the short `bootstrap_instructions()` at initialize instead of the
+full instructions. In `eager` mode it lists every tool. Only the outer layer imports MCP.
 
 ```mermaid
 flowchart TB
     subgraph mcp_layer["MCP layer"]
-        server["server.py<br/>PandocMCPServer: instructions, auth, main()"]
+        server["server.py<br/>PandocMCPServer: instructions, bootstrap text, auth, main()"]
         service["service.py<br/>PandocMCPService: tool discovery, /upload/{token}, /documents"]
         tools["features/*/tool.py<br/>one tool per folder"]
         results["results.py<br/>ToolError mapping, inline content"]
@@ -212,9 +215,21 @@ its own sandbox, but inside the container, with mermaid's `strict` security leve
 
 Tests go through a real `fastmcp.Client` against the in-process server. HTTP routes are tested
 via `httpx.ASGITransport`. Tests that need `pandoc`, `xelatex` or `mmdc` are skipped when those
-are missing. The full suite runs inside the image:
+are missing.
+
+- The `--tool-discovery` pytest option (default `dynamic`) sets the discovery mode of every
+  ordinary test server, so the suite runs once per mode. Tests call tools with
+  `tests/protocol.py`'s `call()`: through `call_tool` in dynamic mode, directly in eager mode.
+- `tests/test_protocol.py` pins its own mode and runs only in the `dynamic` pass. It covers both
+  modes over memory, Streamable HTTP (in-process, with the bearer token) and a stdio subprocess:
+  the listed tools, proxied-equals-direct results, exact-name search, authentication, the
+  upload flow and downloads.
+
+The full suite runs inside the image, in both modes:
 
 ```bash
-docker run --rm --user 0 -v $PWD/tests:/app/tests:ro pandoc-mcp \
-  sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider'
+docker build -t pandoc-mcp . && docker run --rm --user 0 \
+  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/docs:/app/docs:ro pandoc-mcp \
+  sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery dynamic \
+         && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery eager'
 ```
