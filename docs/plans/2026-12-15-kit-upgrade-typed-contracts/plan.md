@@ -348,3 +348,5 @@ R1–R8 and [02](phases/02-typed-contracts.md) delivers R9–R18.
 - 2026-12-15 · Phase 01 task 4.1: the owner chose to mount only existing folders in the in-image
   test command. Phase 01 mounts `src`, `tests` and `docs`; phase 02 tasks 6.1 and 6.2 add
   `examples` and `scripts` (notes.md#in-image-test-command). No requirement or decision changed.
+- 2026-12-15 · Phase 01 impl-review I2: the in-image test command builds `pandoc-mcp:test`, not
+  `latest`, so test runs never replace the image compose deploys or the rollback tag's source.

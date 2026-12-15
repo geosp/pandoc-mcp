@@ -214,7 +214,7 @@ its own sandbox, but inside the container, with mermaid's `strict` security leve
 ## Testing
 
 Tests go through a real `fastmcp.Client` against the in-process server. HTTP routes are tested
-via `httpx.ASGITransport`. Tests that need `pandoc`, `xelatex` or `mmdc` are skipped when those
+via an ASGI transport (`httpx`, and `httpx2` for Streamable HTTP in the protocol tests). Tests that need `pandoc`, `xelatex` or `mmdc` are skipped when those
 are missing.
 
 - The `--tool-discovery` pytest option (default `dynamic`) sets the discovery mode of every
@@ -225,11 +225,12 @@ are missing.
   the listed tools, proxied-equals-direct results, exact-name search, authentication, the
   upload flow and downloads.
 
-The full suite runs inside the image, in both modes:
+The full suite runs inside the image, in both modes, under a `pandoc-mcp:test` tag that never
+replaces the deployed `pandoc-mcp:latest`:
 
 ```bash
-docker build -t pandoc-mcp . && docker run --rm --user 0 \
-  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/docs:/app/docs:ro pandoc-mcp \
+docker build -t pandoc-mcp:test . && docker run --rm --user 0 \
+  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/docs:/app/docs:ro pandoc-mcp:test \
   sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery dynamic \
          && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery eager'
 ```

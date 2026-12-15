@@ -133,13 +133,15 @@ Other facts the contract depends on:
 The image holds only `src` and `assets` (Dockerfile `COPY` lines). The rest is mounted, so one
 command runs everything. Mount only folders that exist: Docker creates a missing bind source as an
 empty root-owned folder in the repo. So phase 01 mounts `src`, `tests` and `docs`, and phase 02
-adds `examples` (task 6.1) and `scripts` (task 6.2) when it creates them. The final form: Rebuild the image first after any change to
+adds `examples` (task 6.1) and `scripts` (task 6.2) when it creates them. The image is tagged
+`pandoc-mcp:test`, never `latest`, so a test run on a deploy host can't replace the image compose
+deploys or the one Rollout step 2 tags for rollback (impl-review I2). The final form: Rebuild the image first after any change to
 `pyproject.toml` or `uv.lock`: the version metadata and the dependencies come from the build.
 
 ```bash
-docker build -t pandoc-mcp . && docker run --rm --user 0 \
+docker build -t pandoc-mcp:test . && docker run --rm --user 0 \
   -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/examples:/app/examples:ro \
-  -v $PWD/scripts:/app/scripts:ro -v $PWD/docs:/app/docs:ro pandoc-mcp \
+  -v $PWD/scripts:/app/scripts:ro -v $PWD/docs:/app/docs:ro pandoc-mcp:test \
   sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery dynamic \
          && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery eager'
 ```

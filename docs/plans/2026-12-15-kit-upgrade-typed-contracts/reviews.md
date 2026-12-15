@@ -92,3 +92,33 @@ Run on branch `feat/3-kit-upgrade-typed-contracts` before the phase 01 commit (t
 | Compose | `PANDOC_MCP_TOKEN=x docker compose config` | `MCP_TOOL_DISCOVERY: dynamic` passed through |
 
 Image versions: pandoc 3.12.1, mcp-service-kit 0.4.0, fastmcp 4.2.10.
+
+## 2026-12-15 · impl-review · phase 01 · round 1 · changes-requested
+Diff base: `cbe8023` (phase `base:`) to `c28847f`, working tree clean. Reviewers: contract ✅ · failure ✅ · scope ✅ (reports kept outside the repo until the review ends, then copied to `reports/impl-p01-r1-*.md`).
+
+| ID | Sev | Lens | Finding | Resolution |
+| --- | --- | --- | --- | --- |
+| I1 | Major | contract, scope, failure | R8/D4: pre-existing tests in `test_server.py` and `test_mermaid.py` call tools directly, so the dynamic pass never exercises `call_tool` for them; ARCHITECTURE.md claims they use `call()` | fixed: `tests/protocol.py` `ModeClient`/`open_client`; `test_server.py` and `test_mermaid.py` call through it; pinned by `test_server.py::test_calls_take_the_modes_path` (fails with direct calls in the dynamic pass) |
+| I2 | Major | failure | Rollout/R3: the documented in-image command builds `pandoc-mcp:latest`, the tag compose deploys, so running tests on a deploy host stages an unreleased build and spoils the 0.1.0 rollback tag | fixed: README, ARCHITECTURE and notes.md#in-image-test-command build `pandoc-mcp:test`; decision log |
+| I3 | Major | contract, failure | R7: the empty-token branch (`PANDOC_MCP_TOKEN=` from `.env.example`) of the fail-closed check is untested; `make_server` turns `""` into None | fixed: `make_server` keeps `""`; `test_protocol.py::test_http_without_token_refuses_to_start[*-empty]` (fails if the check is reduced to `token is None`) |
+| I4 | Nit | contract, failure, scope | R7/D4: the stdio test child still loads the repo-root `.env` via the kit's `load_dotenv()` outside the image; docstring overstates isolation | fixed: `stdio_env` sets `PANDOC_MCP_TOKEN=""` so `load_dotenv` can't inject a developer's token; docstring says why |
+| I5 | Nit | contract, scope | R3: the true default (no mode set anywhere) is never tested | fixed: `test_protocol.py::test_default_mode_is_dynamic` and `test_stdio_without_flag_uses_dynamic` |
+| I6 | Nit | contract | R5: `create_upload_link` has no failure parity case | fixed: `upload link` parity case (fails on memory and stdio, succeeds over HTTP) |
+| I7 | Nit | contract, scope | R8: transport test repeats assertions rather than comparing with the in-memory result | fixed: `test_protocol.py::test_conversions_match_in_memory` compares HTTP and stdio with memory, docx byte count normalized |
+| I8 | Nit | contract | D3: `BOOTSTRAP_INSTRUCTIONS` copies the kit's discovery preamble instead of building on `discovery.bootstrap_instructions()`; line over 100 chars | fixed: `server.py` builds on `discovery.bootstrap_instructions()` + `BOOTSTRAP_RULES`; `test_server.py::test_bootstrap_instructions` checks the kit prefix |
+| I9 | Nit | contract | 3.1: two in-process HTTP harnesses (`http_server` on httpx, `connect` on httpx2) | accepted: the old `http_server` harness tests the HTTP routes with an in-process MCP client; `connect()` tests the transport; merging them is churn without a promise |
+| I10 | Nit | contract | 3.6: new oversize and filters-path tests duplicate existing ones | fixed: max-input and filters-path tests folded into the existing tests; defaults/template rows added to the bad-request table |
+| I11 | Nit | contract | 3.1: `MARKDOWN`, docx extraction, `BASE_URL`/`TOKEN` literals duplicated | fixed: `MARKDOWN`, `docx_text`, `BASE_URL`, `TOKEN` live in `tests/protocol.py` and are imported |
+| I12 | Nit | contract | 3.1: `test_mermaid.py` keeps its own copy of the `server` fixture (pre-existing) | fixed: one `server` fixture in `conftest.py` |
+| I13 | Nit | contract, scope | R7: module-wide `requires_pandoc` also skips auth tests that need no pandoc | fixed: `requires_pandoc` per test; the refusal tests run without pandoc (15 pass locally) |
+| I14 | Nit | contract | D4: `"protocol" in item.keywords` also matches ids; use `get_closest_marker` | fixed: `item.get_closest_marker("protocol")` |
+| I15 | Nit | contract | R6: unverified whether plain BM25 already ranks every exact name first, which would make the test blind to a kit regression | accepted: exact-name ranking is the kit's (D3); R6 checks the behavior clients see |
+| I16 | Nit | contract, failure, scope | R3: compose doesn't pass `MCP_TOOL_SEARCH_MAX_RESULTS` though README lists it; ARCHITECTURE still says only `httpx.ASGITransport` | fixed: compose passes `MCP_TOOL_SEARCH_MAX_RESULTS`; ARCHITECTURE names both ASGI transports |
+| I17 | Nit | failure | R8: partial writes in multi-file upload and store save (pre-existing, unchanged) | accepted: pre-existing and unchanged; the plan's non-goals keep the store and routes as they are |
+| I18 | Nit | failure | R8: timeout test relies on pandoc not finishing in 10 ms | accepted: pandoc's startup alone exceeds 10 ms |
+| I19 | Nit | failure | R5: `normalized()` drops `meta` and null fields | accepted: R5 names `content`, `structuredContent` and `isError` |
+| I20 | Nit | scope | R5: parity runs on memory and HTTP, not stdio | fixed: parity runs on memory, HTTP and stdio |
+| I21 | Nit | scope | R4: bootstrap text checked only in memory, not over HTTP or stdio | fixed: `test_protocol.py::test_lists_tools_and_instructions` checks instructions on all 3 transports × 2 modes |
+| I22 | Nit | scope | R8: `stdio_env` strips the image's `PANDOC_MCP_PUPPETEER_CONFIG` | fixed: `stdio_env` keeps `PANDOC_MCP_PUPPETEER_CONFIG` |
+
+After the round-1 fixes, same commands (`pandoc-mcp:test` tag): in-image dynamic 108 passed; eager 52 passed, 56 skipped (protocol tests); `ruff check` clean; `uv lock --check` passed. Fix pins: reverting I1 (direct calls) and I3 (`token is None`) made 3 tests fail; I8's test failed before its fix.

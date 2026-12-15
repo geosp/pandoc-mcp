@@ -6,7 +6,7 @@ branch: feat/3-kit-upgrade-typed-contracts
 base: cbe802375626caeb2c882903a8a2d21b9f5f0b7c
 delivers: [R1, R2, R3, R4, R5, R6, R7, R8]
 design_review: { status: passed, rounds: 2, last: 2026-12-15 }
-impl_review: { status: none, rounds: 0, last: null }
+impl_review: { status: changes-requested, rounds: 1, last: 2026-12-15 }
 approved: 2026-12-15
 ---
 

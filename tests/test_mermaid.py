@@ -4,12 +4,9 @@ import re
 import zipfile
 
 import pytest
-from fastmcp import Client
-
-from pandoc_mcp.server import PandocMCPServer
-from pandoc_mcp.service import PandocMCPService
 
 from .conftest import requires_mermaid, requires_pandoc, requires_xelatex
+from .protocol import open_client
 
 pytestmark = [requires_pandoc, requires_mermaid]
 
@@ -27,15 +24,8 @@ sequenceDiagram
 """
 
 
-@pytest.fixture
-def server(app_config):
-    server = PandocMCPServer(app_config.server, PandocMCPService(app_config))
-    server.service.initialize()
-    return server
-
-
 async def convert(server, **args):
-    async with Client(server.create_mcp_app()) as client:
+    async with open_client(server) as client:
         return await client.call_tool("convert_document", args)
 
 

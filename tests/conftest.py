@@ -5,6 +5,8 @@ import pytest
 
 from pandoc_mcp.config import AppConfig, PandocConfig
 
+from .protocol import BASE_URL, make_server
+
 ASSETS_DIR = Path(__file__).parent.parent / "assets"
 
 requires_pandoc = pytest.mark.skipif(shutil.which("pandoc") is None, reason="pandoc not on PATH")
@@ -29,7 +31,7 @@ def pytest_collection_modifyitems(config, items):
         return
     skip = pytest.mark.skip(reason="protocol tests pin their mode; they run in the dynamic pass")
     for item in items:
-        if "protocol" in item.keywords:
+        if item.get_closest_marker("protocol"):
             item.add_marker(skip)
 
 
@@ -44,7 +46,7 @@ def app_config(tmp_path, monkeypatch, tool_discovery) -> AppConfig:
                  "MCP_TOOL_SEARCH_MAX_RESULTS", "PANDOC_MCP_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     config = AppConfig(pandoc=PandocConfig(
-        public_base_url="http://pandoc.test:8301",
+        public_base_url=BASE_URL,
         output_dir=tmp_path / "documents",
         assets_dir=ASSETS_DIR,
         timeout_s=60,
@@ -52,3 +54,11 @@ def app_config(tmp_path, monkeypatch, tool_discovery) -> AppConfig:
     config.server.transport = "stdio"
     config.server.tool_discovery = tool_discovery
     return config
+
+
+@pytest.fixture
+def server(app_config):
+    """An initialized stdio-config server in the suite's discovery mode"""
+    server = make_server(app_config)
+    server.service.initialize()
+    return server

@@ -240,11 +240,12 @@ uv run ruff check
 
 To run the whole suite, PDF included, inside the image, once per discovery mode
 (`--tool-discovery`, default `dynamic`). The protocol tests pin their own mode and run only in
-the `dynamic` pass. Rebuild first after changing `pyproject.toml` or `uv.lock`:
+the `dynamic` pass. Rebuild first after changing `pyproject.toml` or `uv.lock`. Tests use their
+own `pandoc-mcp:test` tag, so they never replace the `pandoc-mcp:latest` image compose deploys:
 
 ```bash
-docker build -t pandoc-mcp . && docker run --rm --user 0 \
-  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/docs:/app/docs:ro pandoc-mcp \
+docker build -t pandoc-mcp:test . && docker run --rm --user 0 \
+  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/docs:/app/docs:ro pandoc-mcp:test \
   sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery dynamic \
          && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery eager'
 ```
