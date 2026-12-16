@@ -1,15 +1,19 @@
 import asyncio
+import errno
 import logging
 import os
 import time
+from pathlib import Path
 
 import pytest
 from fastmcp.exceptions import ToolError
+from mcp_service_kit.validation import OUTPUT_VALIDATION_FAILED
 from pydantic import ValidationError
 
 from pandoc_mcp.assets import AssetLibrary
 from pandoc_mcp.config import PandocConfig
 from pandoc_mcp.documents import DocumentStore, safe_filename
+from pandoc_mcp.errors import ERROR_CODES, ToolProblem
 from pandoc_mcp.pandoc_service import PandocService
 from pandoc_mcp.replies import (
     AssetInfo,
@@ -25,6 +29,7 @@ from pandoc_mcp.replies import (
 from pandoc_mcp.results import finish, tool_errors
 from pandoc_mcp.runner import (
     ConversionError,
+    ConversionTimeout,
     PandocInfo,
     PandocRunner,
     base_format,
@@ -270,12 +275,12 @@ def test_raise_sites_carry_codes(tmp_path):
 
 
 def test_uncoded_failures(tmp_path):
-    """A bare ValueError or a raised ToolError keeps its text as invalid_arguments; a timeout
-    keeps today's text; a reply-model drift is the server's internal_error"""
+    """A bare ValueError or a raised ToolError keeps its text as invalid_arguments; pandoc's
+    timeout keeps today's text; a reply-model drift is the server's internal_error"""
     for exc, code, text in [
         (ValueError("bad"), "invalid_arguments", "bad"),
         (ToolError("nope"), "invalid_arguments", "nope"),
-        (TimeoutError("Pandoc did not finish within 1 s"), "conversion_timeout",
+        (ConversionTimeout("Pandoc did not finish within 1 s"), "conversion_timeout",
          "Pandoc did not finish within 1 s. Try a smaller document or a simpler output format."),
     ]:
         with tool_errors("t") as call:
@@ -304,3 +309,62 @@ async def test_cancellation_is_not_caught():
     with pytest.raises(asyncio.CancelledError):
         with tool_errors("convert_document"):
             raise asyncio.CancelledError
+
+
+def test_os_timeout_is_an_internal_error(caplog):
+    """An OS-level ETIMEDOUT is a TimeoutError too, but not pandoc's: no path, no retry hint"""
+    secret = "/data/documents/0123456789abcdef0123456789abcdef/report.docx"
+    with caplog.at_level(logging.DEBUG), tool_errors("get_document") as call:
+        raise OSError(errno.ETIMEDOUT, "Connection timed out", secret)
+    result = finish(call, "get_document")
+    assert result.structured_content["error"] == {
+        "code": "internal_error", "message": "get_document failed (TimeoutError)"}
+    assert secret not in caplog.text and "get_document failed (TimeoutError)" in caplog.text
+
+
+def test_pandoc_timeout_is_conversion_timeout():
+    with tool_errors("convert_document") as call:
+        raise ConversionTimeout("Pandoc did not finish within 1 s")
+    assert finish(call, "convert_document").structured_content["error"]["code"] == \
+        "conversion_timeout"
+
+
+@pytest.mark.parametrize("where", ["input", "output"])
+def test_local_path_checks_are_guarded(tmp_path, monkeypatch, where):
+    """A permission error while checking the caller's path is local_path_error (as root too)"""
+    svc = _service(tmp_path)
+
+    def denied(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file" if where == "input" else "is_dir", denied)
+    with tool_errors("convert_document") as call:
+        if where == "input":
+            svc._read_input(None, None, None, str(tmp_path / "locked" / "in.md"), None)
+        else:
+            svc._write_local(str(tmp_path / "locked" / "out.html"), b"x")
+    error = finish(call, "convert_document").structured_content["error"]
+    assert error["code"] == "local_path_error" and "Permission denied" in error["message"]
+
+
+@pytest.mark.parametrize("where", ["input", "output"])
+def test_unknown_home_is_local_path_error(tmp_path, where):
+    svc = _service(tmp_path)
+    with tool_errors("convert_document") as call:
+        if where == "input":
+            svc._read_input(None, None, None, "~nosuchuser-pandoc/in.md", None)
+        else:
+            svc._write_local("~nosuchuser-pandoc/out.html", b"x")
+    assert finish(call, "convert_document").structured_content["error"]["code"] == \
+        "local_path_error"
+
+
+def test_every_code_is_documented():
+    """Codes raised by the error classes, by finish, and by the kit are all in ERROR_CODES"""
+    def subclasses(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from subclasses(sub)
+    raised = {cls.code for cls in subclasses(ToolProblem)}
+    mapped = {"conversion_failed", "conversion_timeout", "internal_error", "invalid_arguments"}
+    assert raised | mapped | {OUTPUT_VALIDATION_FAILED} == set(ERROR_CODES)

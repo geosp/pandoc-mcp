@@ -452,10 +452,13 @@ async def test_reply_breaking_its_schema(app_config, transport, mode, monkeypatc
         return {**real(self), "size": "large"}
 
     monkeypatch.setattr(ConvertReply, "structured", broken)
+    args = {"contents": MARKDOWN, "output_format": "html"}
     with caplog.at_level(logging.DEBUG):
         async with connect(app_config, transport, mode) as conn:
-            result = await call(conn.client, mode, "convert_document", {
-                "contents": MARKDOWN, "output_format": "html"})
+            result = await call(conn.client, mode, "convert_document", args)
+            if mode == "dynamic":  # the same envelope either way (R12)
+                direct = await conn.client.call_tool_mcp("convert_document", args)
+                assert normalized(direct) == normalized(result)
     assert result.is_error is True
     error = result.structured_content["error"]
     assert error["code"] == "output_validation_failed"

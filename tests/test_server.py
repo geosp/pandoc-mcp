@@ -14,6 +14,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from mcp_service_kit import discovery
 
+from pandoc_mcp.replies import output_schema
 from pandoc_mcp.server import INSTRUCTIONS
 
 from .conftest import requires_pandoc, requires_xelatex
@@ -25,6 +26,7 @@ from .protocol import (
     TOKEN,
     blob,
     call,
+    contracts,
     docx_text,
     make_server,
     open_client,
@@ -300,8 +302,10 @@ async def test_upload_link_flow(app_config):
 async def test_upload_link_expires_and_limits(app_config):
     async with http_server(app_config, upload_link_max_files=3) as (server, client, http):
         async with client:
-            with pytest.raises(ToolError, match="at most 3"):
-                await client.call_tool("create_upload_link", {"max_files": 4})
+            over = await call(client.client, client.mode, "create_upload_link", {"max_files": 4})
+            assert over.structured_content == {"error": {
+                "code": "limit_exceeded", "message": "max_files can be at most 3",
+                "details": {"limit": 3}}}
             link = await client.call_tool("create_upload_link", {"max_files": 1})
             url = link.structured_content["upload_url"]
             too_many = await http.post(url, files=[("file", ("a.md", b"a")), ("file", ("b.md", b"b"))])
@@ -419,8 +423,9 @@ def test_http_run_turns_the_access_log_off(app_config, monkeypatch):
     monkeypatch.setattr(type(server._mcp_app), "run",
                         lambda self, **kwargs: seen.update(kwargs))
     server.run_http_transport()
+    level = logging.getLevelName(logging.getLogger().getEffectiveLevel()).lower()
     assert seen == {"transport": "http", "host": app_config.server.host,
-                    "port": app_config.server.port, "log_level": seen["log_level"],
+                    "port": app_config.server.port, "log_level": level,
                     "uvicorn_config": {"access_log": False}}
 
 
@@ -490,3 +495,45 @@ async def test_server_info_names_the_release(server):
     """serverInfo.version is the package version (R18)"""
     async with Client(server.create_mcp_app()) as client:
         assert client.server_info.version == "0.2.0"
+
+
+
+async def test_metadata_is_exactly_what_was_stored(server):
+    """get_document's metadata holds the stored meta.json keys and no others (D9)"""
+    pandoc = server.service.pandoc
+    upload = pandoc.store_upload(b"# Hi", "notes.md", "a" * 32)
+    async with open_client(server) as client:
+        made = await client.call_tool("convert_document", {
+            "contents": MARKDOWN, "output_format": "html", "filters": ["pagebreak"]})
+        for doc_id in (upload.id, made.structured_content["id"]):
+            fetched = await client.call_tool("get_document", {"document": doc_id})
+            stored = json.loads((pandoc.store.directory / doc_id / "meta.json").read_text())
+            assert fetched.structured_content["metadata"] == stored
+
+
+@pytest.mark.parametrize("source", ["contents", "input_path"])
+async def test_debug_logs_never_pair_an_id_with_its_filename(server, tmp_path, caplog, source):
+    """Even at DEBUG, no server log line names a stored document's filename (R14, D11)"""
+    if source == "input_path":
+        path = tmp_path / "quarterly-secret.md"
+        path.write_text(MARKDOWN)
+        args = {"input_path": str(path)}
+    else:
+        args = {"contents": MARKDOWN, "filename": "quarterly-secret.md"}
+    with caplog.at_level(logging.DEBUG):
+        async with open_client(server) as client:
+            made = await client.call_tool("convert_document", {**args, "output_format": "html"})
+    assert made.structured_content["filename"] == "quarterly-secret.html"
+    server_log = "\n".join(r.getMessage() for r in caplog.records if r.name != "httpx")
+    assert made.structured_content["id"] in server_log  # the id alone may be logged
+    assert "quarterly-secret" not in server_log
+
+
+async def test_generated_docs_describe_the_advertised_schemas(server, tool_discovery):
+    """The contract docs' tool -> model map matches what the server advertises (R17)"""
+    from scripts.gen_contract_docs import REPLIES
+
+    async with Client(server.create_mcp_app()) as client:
+        schemas = await contracts(client, tool_discovery)
+    for name, model in REPLIES.items():
+        assert schemas[name] == output_schema(model), name

@@ -134,14 +134,20 @@ class UploadStatusReply(_Reply):
 
 
 def output_schema(model: type[BaseModel]) -> dict[str, Any]:
-    """The schema a tool advertises: the model's, open to added keys"""
-    return _open(model.model_json_schema())
+    """The schema a tool advertises: the model's, self-contained (every `$ref` inlined, as
+    FastMCP sends it) and open to added keys"""
+    schema = model.model_json_schema()
+    defs = schema.pop("$defs", {})
+    return _open(schema, defs)
 
 
-def _open(node: Any) -> Any:
+def _open(node: Any, defs: dict[str, Any]) -> Any:
     if isinstance(node, list):
-        return [_open(item) for item in node]
-    if isinstance(node, dict):
-        return {key: _open(value) for key, value in node.items()
-                if not (key == "additionalProperties" and value is False)}
-    return node
+        return [_open(item, defs) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        target = defs[node["$ref"].removeprefix("#/$defs/")]
+        return _open({**target, **{k: v for k, v in node.items() if k != "$ref"}}, defs)
+    return {key: _open(value, defs) for key, value in node.items()
+            if not (key == "additionalProperties" and value is False)}

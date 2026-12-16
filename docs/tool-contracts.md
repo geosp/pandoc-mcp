@@ -167,8 +167,8 @@ A failure the server anticipates has `isError: true`, the message as `content[0]
 `structuredContent` holding an envelope:
 
 ```json
-{"error": {"code": "input_too_large", "message": "Input is larger than 20000000 bytes",
-           "details": {"limit_bytes": 20000000}}}
+{"error": {"code": "input_too_large", "message": "Input is larger than 20971520 bytes",
+           "details": {"limit_bytes": 20971520}}}
 ```
 
 `details` is present only for the codes that list it, and holds only values the caller sent or
@@ -220,7 +220,8 @@ formatting.
   `list_assets`; a path fails with `invalid_arguments`, an unknown name with `asset_not_found`.
 - Pandoc is killed after `PANDOC_MCP_TIMEOUT_S` (120) seconds: `conversion_timeout`.
 - `input_path` and `output_path` work only on a local stdio server (`local_paths_disabled`
-  otherwise).
+  otherwise). An operator can allow them over HTTP with `PANDOC_MCP_ALLOW_LOCAL_PATHS=true`,
+  which also turns the sandbox off: the sandbox is on exactly when local paths are off.
 
 ## Versioning
 

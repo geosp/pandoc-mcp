@@ -169,3 +169,43 @@ Run on branch `feat/3-kit-upgrade-typed-contracts` before the phase 02 review co
 | R14 log check | after each HTTP run, curl `/upload/<fake>` and `/documents/<fake id>/report.docx` (404 each), then grep `docker logs` | 0 lines with `/upload/`, `/documents/`, the token or the uploaded filename, in both modes |
 
 The live run used `pandoc-mcp:test`, not `pandoc-mcp` (`latest`), so it never replaced the image compose deploys (impl-review I2). Observed, not changed: FastMCP 4.2.10 requests `https://pypi.org/pypi/fastmcp/json` at startup to check for updates.
+
+## 2026-12-15 · impl-review · phase 02 · round 1 · changes-requested
+Diff base: `eed0d7d` (phase `base:`) to `4774f00`, working tree clean. Reviewers: contract ✅ · failure ✅ · scope ✅ (reports kept outside the repo until the review ends).
+
+| ID | Sev | Lens | Finding | Resolution |
+| --- | --- | --- | --- | --- |
+| I43 | Major | contract | D9/R10: no test checks that `get_document.metadata` holds only the stored keys; removing `GetDocumentReply.structured()`'s override would add 10 nulls unnoticed | fixed: `test_server.py::test_metadata_is_exactly_what_was_stored` (upload and conversion; fails without the override) |
+| I44 | Major | contract | R12: `create_upload_link`'s `max_files` limit has no code assertion (`limit_exceeded`, `details.limit`) | fixed: `test_upload_link_expires_and_limits` asserts the whole envelope (fails without `details.limit`) |
+| I45 | Major | failure | R13/D7: any `TimeoutError`, including an OS ETIMEDOUT naming a store path, maps to `conversion_timeout` with its text | fixed: runner raises `ConversionTimeout`; only it maps to `conversion_timeout`, any other `TimeoutError` is `internal_error`; `test_units.py::test_os_timeout_is_an_internal_error` |
+| I46 | Major | failure | R12/D8: `is_file()`/`is_dir()` (and `expanduser()`) run outside the `OSError` guard, so permission errors on the caller's paths become `internal_error`, not `local_path_error`; the root in-image run can't see it | fixed: path checks, `expanduser` and `resolve` inside the guard (`OSError`, `RuntimeError`); `test_units.py::test_local_path_checks_are_guarded` (simulated EACCES, runs as root) |
+| I47 | Major | scope | R14/D11: at DEBUG, the runner's `--output …/<filename>` line and the next "as <id>" line together give a download URL | fixed: `runner._loggable` hides the `--output` path; `test_server.py::test_debug_logs_never_pair_an_id_with_its_filename[contents]` |
+| I48 | Nit | contract | D3: `run_http_transport` copies the kit's body; the test's `log_level` assertion is always true | fixed: the test compares `log_level` with the effective level (fails if hard-coded) |
+| I49 | Nit | contract, scope | R17: codes live in `ERROR_CODES`, the subclasses' `code` and `finish`'s literals; nothing cross-checks them | fixed: `test_units.py::test_every_code_is_documented` (subclass codes, `finish` codes and the kit's equal `ERROR_CODES`) |
+| I50 | Nit | contract | R17: the generator's tool→model map isn't compared with the schemas the server advertises | fixed: `test_server.py::test_generated_docs_describe_the_advertised_schemas`; `output_schema()` now inlines `$ref`s as FastMCP sends them (wire and docs unchanged) |
+| I51 | Nit | contract | R14: `caplog` can't see `fastmcp.*` records (no propagation); only the live run covers them | accepted: the live `docker logs` check covers FastMCP's own lines |
+| I52 | Nit | contract, failure | R14: a purge racing a download makes Starlette's `RuntimeError` (with the stored path) reach uvicorn's error log | accepted: only after the document is purged; the plan's non-goals keep the routes unchanged |
+| I53 | Nit | contract, scope | 5.2: stdio `local_path_error` is triggered via `output_path`, not an unreadable `input_path`; the read branch isn't exercised in-image | fixed: with I46, the read branch is tested with a simulated permission error that also runs as root |
+| I54 | Nit | contract, scope | R15: the client prints jsonschema's message, which can quote a URL value | fixed: the client prints the failing path and rule, never the value |
+| I55 | Nit | contract | R15: the CLI's `--url` path is covered only by the live run | accepted: the live run recorded the `--url` path |
+| I56 | Nit | contract | 6.1: the default stdio command breaks if the interpreter path has a space | fixed: `shlex.quote(sys.executable)` |
+| I57 | Nit | contract | docs: the error example says 20000000 bytes; the default limit is 20971520 | fixed: docs example uses 20971520 |
+| I58 | Nit | contract | R12: `input_path="~nosuchuser/x"` raises `RuntimeError` → `internal_error` | fixed: with I46; `test_units.py::test_unknown_home_is_local_path_error` |
+| I59 | Nit | contract, failure | `finish`'s `assert call.result is not None` vanishes under `python -O` | fixed: `finish` raises `RuntimeError` when no result was set |
+| I60 | Nit | contract | 1.1: the audit's wire capture isn't recorded anywhere | fixed: recorded below (wire capture matched notes.md#audit) |
+| I61 | Nit | contract | Test overlap (`failure()` vs `test_error_codes`, two PDF tests); eager-mode tests don't jsonschema-check list_assets/get_document | accepted: the overlaps test different scopes (suite mode vs pinned modes); the kit validates every success server-side in both modes |
+| I62 | Nit | failure, scope | A failed `output_path` write returns an error after the document is stored (no id, orphan); notes.md#audit calls conversion atomic | accepted: pre-existing, stdio-only ordering |
+| I63 | Nit | failure | D9: a known metadata key of an unexpected type makes `get_document` fail with `internal_error` | accepted: no writer stores another type; releases only add keys |
+| I64 | Nit | failure | `store.save` isn't atomic (pre-existing) | accepted: pre-existing, outside this phase |
+| I65 | Nit | failure | On timeout or cancel, xelatex/mmdc children outlive pandoc (pre-existing) | accepted: pre-existing, outside this phase |
+| I66 | Nit | failure | R18: `version("pandoc-mcp")` needs an installed package | accepted: D15 reads the installed metadata; the image always installs the package |
+| I67 | Nit | failure | R17: the generator's rewrite isn't atomic | accepted: a truncated page fails `--check` loudly; rerunning fixes it |
+| I68 | Nit | failure | R15: each HTTP client run holds an upload-link slot for the TTL | accepted: one slot of 100 for the link's TTL |
+| I69 | Nit | scope | R14: the INFO conversion line logs an `input_path` verbatim, which could be a stored document's path | fixed: the INFO line logs `input_path` by kind; `test_debug_logs_never_pair_an_id_with_its_filename[input_path]` |
+| I70 | Nit | scope | R12: `output_validation_failed` isn't compared direct vs proxied in one mode | fixed: `test_reply_breaking_its_schema` compares direct and proxied in dynamic mode |
+| I71 | Nit | scope | R13 vs D7: an uncoded server-side `ValueError` returns `invalid_arguments` with its raw text | accepted: D7 keeps an uncoded `ValueError`'s text as `invalid_arguments` |
+| I72 | Nit | scope | docs: the sandbox/local-paths text describes the default, not `PANDOC_MCP_ALLOW_LOCAL_PATHS=true` | fixed: docs explain `PANDOC_MCP_ALLOW_LOCAL_PATHS=true` turns local paths on and the sandbox off |
+
+Task 1.1 capture (I60): each tool's `structuredContent` keys and value types, and its content blocks, captured in both modes over memory and HTTP on phase 01's code, matched notes.md#audit exactly (convert html: text+text; docx: text+resource; `inline=false`: text only; get_document: text+resource with the stored metadata keys; list_assets, create_upload_link, check_upload: text only; failures: `isError` with no structured content), so the table needed no change.
+
+After the round-1 fixes (README command, `pandoc-mcp:test`): dynamic 204 passed; eager 100 passed, 104 skipped; `ruff check` clean; `uv lock --check` passed; `gen_contract_docs.py --check` up to date; local `uv run pytest` 42 passed, 162 skipped. Fix pins: reverting I43, I44, I45, I46, I47, I48, I49, I50 and I69 each made its test fail.

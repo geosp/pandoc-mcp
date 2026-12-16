@@ -35,32 +35,30 @@ REPLIES = {
 }
 
 
-def type_of(node: dict[str, Any], defs: dict[str, Any]) -> str:
-    """A JSON Schema node as a short type: string, integer | null, array of AssetInfo, ..."""
-    if "$ref" in node:
-        return node["$ref"].rsplit("/", 1)[1]
+def type_of(node: dict[str, Any]) -> str:
+    """A JSON Schema node as a short type: string, string or null, array of AssetInfo, ..."""
     if "anyOf" in node:
-        return " or ".join(type_of(option, defs) for option in node["anyOf"])
+        return " or ".join(type_of(option) for option in node["anyOf"])
     if "enum" in node:  # in a table cell, so no "|"
         return ", ".join(f"`{value}`" for value in node["enum"])
     if node.get("type") == "array":
-        return f"array of {type_of(node.get('items', {}), defs)}"
+        return f"array of {type_of(node.get('items', {}))}"
+    if node.get("type") == "object" and "properties" in node:
+        return node.get("title", "object")
     return node.get("type", "any")
 
 
-def field_rows(schema: dict[str, Any], defs: dict[str, Any], prefix: str = "") -> list[str]:
+def field_rows(schema: dict[str, Any], prefix: str = "") -> list[str]:
     required = set(schema.get("required", []))
     rows = []
     for name, prop in schema.get("properties", {}).items():
         key = f"{prefix}{name}"
-        rows.append(f"| `{key}` | {type_of(prop, defs)} | {'yes' if name in required else 'no'} "
+        rows.append(f"| `{key}` | {type_of(prop)} | {'yes' if name in required else 'no'} "
                     f"| {prop.get('description', '')} |")
         nested = prop.get("items", prop)
-        ref = nested.get("$ref")
-        if ref:
-            target = defs[ref.rsplit("/", 1)[1]]
+        if nested.get("type") == "object" and "properties" in nested:
             suffix = "[]." if prop.get("type") == "array" else "."
-            rows += field_rows(target, defs, f"{key}{suffix}")
+            rows += field_rows(nested, f"{key}{suffix}")
     return rows
 
 
@@ -68,10 +66,9 @@ def replies_table() -> str:
     parts = []
     for tool, model in REPLIES.items():
         schema = output_schema(model)
-        defs = schema.get("$defs", {})
         parts += [f"### `{tool}`", "", schema.get("description", ""), "",
                   "| Field | Type | Always present | Meaning |", "| --- | --- | --- | --- |",
-                  *field_rows(schema, defs), ""]
+                  *field_rows(schema), ""]
     return "\n".join(parts).rstrip("\n")
 
 

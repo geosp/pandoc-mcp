@@ -37,7 +37,7 @@ from fastmcp.client.transports import StdioTransport, StreamableHttpTransport
 
 SEARCH_TOOL_NAME = "search_tools"
 CALL_TOOL_NAME = "call_tool"
-DEFAULT_STDIO_COMMAND = f"{sys.executable} -m pandoc_mcp.server --mode stdio"
+DEFAULT_STDIO_COMMAND = f"{shlex.quote(sys.executable)} -m pandoc_mcp.server --mode stdio"
 MARKDOWN = "# Report\n\nSome *emphasis* and a list:\n\n- one\n- two\n"
 
 
@@ -218,7 +218,9 @@ async def _amain(url: str | None, stdio_command: str) -> int:
         print(f"no such tool: {e}")
         return 1
     except jsonschema.ValidationError as e:
-        print(f"a result breaks its advertised schema: {e.message}")
+        # where and which rule only: the failing value could be a download URL
+        where = "/".join(str(p) for p in e.absolute_path) or "(the whole reply)"
+        print(f"a result breaks its advertised schema at {where} ({e.validator})")
         return 1
     for name in passed:
         print(f"ok: {name}")

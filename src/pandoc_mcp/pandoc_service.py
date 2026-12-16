@@ -205,7 +205,9 @@ class PandocService:
             **used_assets,
             "warnings": warnings,
         })
-        logger.info(f"Converted {source.source} {input_format} -> {output_format} "
+        # an input_path is logged by kind only: it could be a stored document's path (R14)
+        logged_source = "input_path" if source.resource_dir else source.source
+        logger.info(f"Converted {logged_source} {input_format} -> {output_format} "
                     f"as {stored.id} ({stored.size} bytes)")
 
         saved_to = self._write_local(output_path, data) if output_path else None
@@ -283,15 +285,15 @@ class PandocService:
             if not self.local_paths:
                 raise LocalPathsDisabled("input_path is not available on this server: pass "
                                          "contents, contents_base64 or a document id")
-            path = Path(input_path).expanduser().resolve()
-            if not path.is_file():
-                raise InputFileNotFound(f"Input file not found: {input_path}")
-            try:
+            try:  # the caller's own path, on a local stdio server
+                path = Path(input_path).expanduser().resolve()
+                if not path.is_file():
+                    raise InputFileNotFound(f"Input file not found: {input_path}")
                 if path.stat().st_size > self.config.max_input_bytes:
                     raise InputTooLarge(f"Input is larger than {self.config.max_input_bytes} "
                                         "bytes", limit_bytes=self.config.max_input_bytes)
                 data = path.read_bytes()
-            except OSError as e:  # the caller's own path, on a local stdio server
+            except (OSError, RuntimeError) as e:  # RuntimeError: "~user" with no such user
                 raise LocalPathError(str(e)) from e
             source = _Input(data, filename or path.name,
                             guessed or _format_from_name(path.name), str(path), path.parent)
@@ -307,13 +309,13 @@ class PandocService:
         if not self.local_paths:
             raise LocalPathsDisabled("output_path is not available on this server: use the "
                                      "returned document URL or inline content")
-        path = Path(output_path).expanduser().resolve()
-        if path.is_dir():
-            raise InvalidArguments(f"output_path must include a file name: {output_path}")
-        try:
+        try:  # the caller's own path, on a local stdio server
+            path = Path(output_path).expanduser().resolve()
+            if path.is_dir():
+                raise InvalidArguments(f"output_path must include a file name: {output_path}")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        except OSError as e:  # the caller's own path, on a local stdio server
+        except (OSError, RuntimeError) as e:  # RuntimeError: "~user" with no such user
             raise LocalPathError(str(e)) from e
         return path
 

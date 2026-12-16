@@ -24,7 +24,7 @@ from .config import PandocConfig
 from .documents import StoredDocument
 from .errors import ToolProblem
 from .replies import DocumentReply, InlineContent, NotInlineReason
-from .runner import ConversionError
+from .runner import ConversionError, ConversionTimeout
 
 # (marker in pandoc's error output, hint); the first match is shown
 LATEX_HINTS = [
@@ -62,7 +62,8 @@ def tool_errors(tool: str) -> Iterator[ToolCall]:
 def finish(call: ToolCall, tool: str) -> ToolResult:
     """The call's success result, or the error result for the exception it caught"""
     if call.exc is None:
-        assert call.result is not None, f"{tool} set no result"
+        if call.result is None:
+            raise RuntimeError(f"{tool} set no result")
         return call.result
     e = call.exc
     if isinstance(e, ToolProblem):
@@ -72,7 +73,7 @@ def finish(call: ToolCall, tool: str) -> ToolResult:
         hint = next((hint for marker, hint in LATEX_HINTS if marker in str(e)), None)
         return error_result("conversion_failed", f"{message} {hint}" if hint else message,
                             {"hint": hint} if hint else None)
-    if isinstance(e, TimeoutError):
+    if isinstance(e, ConversionTimeout):  # not any TimeoutError: an OS one may name a path
         return error_result("conversion_timeout",
                             f"{e}. Try a smaller document or a simpler output format.")
     if isinstance(e, pydantic.ValidationError):  # a reply model drifted: the server's bug

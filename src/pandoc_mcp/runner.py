@@ -93,6 +93,10 @@ class ConversionError(Exception):
     """Pandoc ran but failed; the message is its error output"""
 
 
+class ConversionTimeout(TimeoutError):
+    """Pandoc ran past the server's timeout (unlike an OS-level ETIMEDOUT, also a TimeoutError)"""
+
+
 @dataclass(frozen=True)
 class PandocInfo:
     version: str
@@ -142,8 +146,8 @@ class PandocRunner:
 
     async def run(self, args: list[str], cwd: Path, stdin: bytes | None = None,
                   env: dict[str, str] | None = None) -> RunResult:
-        """Run pandoc with args in cwd; raise ConversionError or TimeoutError on failure"""
-        logger.debug(f"Running pandoc {' '.join(args)}")
+        """Run pandoc with args in cwd; raise ConversionError or ConversionTimeout on failure"""
+        logger.debug(f"Running pandoc {' '.join(_loggable(args))}")
         process = await asyncio.create_subprocess_exec(
             self.pandoc_path, *args,
             cwd=cwd,
@@ -157,7 +161,7 @@ class PandocRunner:
         except TimeoutError:
             process.kill()
             await process.wait()
-            raise TimeoutError(f"Pandoc did not finish within {self.timeout_s:g} s") from None
+            raise ConversionTimeout(f"Pandoc did not finish within {self.timeout_s:g} s") from None
         except asyncio.CancelledError:
             process.kill()
             raise
@@ -166,3 +170,18 @@ class PandocRunner:
         if process.returncode != 0:
             raise ConversionError(errors or f"pandoc exited with status {process.returncode}")
         return RunResult(stdout, errors)
+
+
+def _loggable(args: list[str]) -> list[str]:
+    """pandoc's arguments without the output path: it ends in the stored filename, which with
+    the id logged next would make the document's download URL (R14)"""
+    shown, hide_next = [], False
+    for arg in args:
+        if hide_next:
+            shown.append("<output>")
+        elif arg.startswith("--output="):
+            shown.append("--output=<output>")
+        else:
+            shown.append(arg)
+        hide_next = arg in ("--output", "-o")
+    return shown
