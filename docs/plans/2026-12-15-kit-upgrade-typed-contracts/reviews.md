@@ -249,3 +249,11 @@ At the owner's request, the `Co-Authored-By` trailer was removed from every comm
 | `5470aec` | `27162e3` | Address phase 02 impl-review round 1 |
 | `2613c6b` | `f84fe94` | Address phase 02 impl-review round 2 |
 | `e93680a` | `a26a15f` | Mark plan phase 02 done; plan implemented |
+
+## 2026-12-15 · ADR review
+ADRs in force reviewed: none (the repository had no ADR directory; `docs/adrs/` was created).
+ADRs created, each confirmed by the owner:
+- [ADR-0001](../../adrs/0001-typed-tool-contracts.md): every tool has a typed, additive contract (D5–D9, D13).
+- [ADR-0002](../../adrs/0002-no-capability-urls-in-logs.md): capability URLs never reach the logs (D11, I47, I74).
+- [ADR-0003](../../adrs/0003-json-ast-as-is.md): Pandoc's JSON AST is returned as-is; no knowledge schema here (D10).
+Not recorded as ADRs (tactical): D1, D2, D3, D4, D12, D14, D15.

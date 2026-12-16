@@ -1,13 +1,13 @@
 ---
 title: Kit v0.4.0 upgrade and typed tool contracts
-status: implemented
+status: closed
 created: 2026-12-15
 updated: 2026-12-15
 risk: rigorous
 triggers: [migration, public-contract, security]
 design_review: { status: passed, rounds: 2, last: 2026-12-15 }
 approved: 2026-12-15
-adr_review: null
+adr_review: 2026-12-15
 ---
 
 # Kit v0.4.0 upgrade and typed tool contracts
