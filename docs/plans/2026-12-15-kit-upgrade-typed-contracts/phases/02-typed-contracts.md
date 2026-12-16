@@ -3,7 +3,7 @@ phase: 2
 title: Typed tool contracts and v0.2.0 (#1)
 status: done
 branch: feat/3-kit-upgrade-typed-contracts
-base: eed0d7d61d36f1f4f2cbe2bdee77237ab56c6934
+base: c11379add220ae6cdc2565a5728880188128beee
 delivers: [R9, R10, R11, R12, R13, R14, R15, R16, R17, R18]
 design_review: { status: passed, rounds: 2, last: 2026-12-15 }
 impl_review: { status: passed, rounds: 2, last: 2026-12-15 }

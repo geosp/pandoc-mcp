@@ -234,3 +234,18 @@ Diff base: `eed0d7d` to `5470aec`, working tree clean. Reviewers: contract ✅ �
 | I89 | Nit | scope | R17: the hand-written limits in docs/tool-contracts.md aren't checked | accepted: R17 covers the generated tables only |
 
 After the round-2 fixes (README command, image rebuilt): dynamic 210 passed; eager 105 passed, 105 skipped; `ruff check` clean; `uv lock --check` passed; `gen_contract_docs.py --check` up to date; local `uv run pytest` 43 passed, 167 skipped. Fix pins: reverting I73, I74, I75, I81, I83 and I87 each made its test fail. Live run at `--log-level DEBUG` (`pandoc-mcp:test`, throwaway token): the example client exited 0 and a `get_document` by URL succeeded; of 70 log lines (24 DEBUG), none held `/documents/`, `/upload/`, the uploaded filename, the token or FastMCP's "Handler called" line. No Blocker or Major is open, so the review passes after round 2 with no third round.
+
+## 2026-12-15 · history rewrite · branch `feat/3-kit-upgrade-typed-contracts`
+At the owner's request, the `Co-Authored-By` trailer was removed from every commit message on the branch (`git filter-branch --msg-filter`; file trees unchanged), so the commits have new hashes. Earlier entries and the reports keep the old hashes; this maps them. Phase 02's `base:` was updated to the new hash.
+
+| Old | New | Commit |
+| --- | --- | --- |
+| `c28847f` | `fc84f8d` | Upgrade to mcp-service-kit v0.4.0 with dynamic tool discovery (#2) |
+| `0406296` | `0ac2c73` | Address phase 01 impl-review round 1 |
+| `bdffa5c` | `fcf44c5` | Address phase 01 impl-review round 2 |
+| `eed0d7d` | `c11379a` | Mark plan phase 01 done (phase 02's base) |
+| `7aca2b9` | `6717024` | Typed tool contracts: reply models, coded errors, quiet logs (#1) |
+| `4774f00` | `73c8f0b` | Contract client, generated contract docs and v0.2.0 (#1) |
+| `5470aec` | `27162e3` | Address phase 02 impl-review round 1 |
+| `2613c6b` | `f84fe94` | Address phase 02 impl-review round 2 |
+| `e93680a` | `a26a15f` | Mark plan phase 02 done; plan implemented |
