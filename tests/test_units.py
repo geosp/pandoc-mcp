@@ -1,13 +1,37 @@
+import asyncio
+import logging
 import os
 import time
 
 import pytest
 from fastmcp.exceptions import ToolError
+from pydantic import ValidationError
 
 from pandoc_mcp.assets import AssetLibrary
+from pandoc_mcp.config import PandocConfig
 from pandoc_mcp.documents import DocumentStore, safe_filename
-from pandoc_mcp.results import tool_errors
-from pandoc_mcp.runner import ConversionError, base_format, extension_for, is_binary, mime_type_for
+from pandoc_mcp.pandoc_service import PandocService
+from pandoc_mcp.replies import (
+    AssetInfo,
+    ConvertReply,
+    DocumentMetadata,
+    GetDocumentReply,
+    ListAssetsReply,
+    UploadedFile,
+    UploadLinkReply,
+    UploadStatusReply,
+    output_schema,
+)
+from pandoc_mcp.results import finish, tool_errors
+from pandoc_mcp.runner import (
+    ConversionError,
+    PandocInfo,
+    PandocRunner,
+    base_format,
+    extension_for,
+    is_binary,
+    mime_type_for,
+)
 from pandoc_mcp.uploads import UploadLinks
 
 from .conftest import ASSETS_DIR
@@ -75,15 +99,21 @@ def test_document_store_roundtrip_and_purge(tmp_path):
     ("something else", None),
 ])
 def test_conversion_error_hints(stderr, hint):
-    with pytest.raises(ToolError) as raised:
-        with tool_errors():
-            raise ConversionError(stderr)
-    message = str(raised.value)
+    with tool_errors("convert_document") as call:
+        raise ConversionError(stderr)
+    result = finish(call, "convert_document")
+    message = result.content[0].text
+    assert result.is_error is True
+    assert result.structured_content["error"]["code"] == "conversion_failed"
+    assert result.structured_content["error"]["message"] == message
     assert message.startswith("Pandoc failed:")
     if hint:
         assert hint in message
+        details_hint = result.structured_content["error"]["details"]["hint"]
+        assert hint in details_hint and message.endswith(details_hint)
     else:
         assert message == f"Pandoc failed: {stderr}"
+        assert "details" not in result.structured_content["error"]
 
 
 def test_upload_links():
@@ -108,3 +138,169 @@ def test_upload_links():
     assert links.get(grant.upload_id) is grant
     now[0] = 601 + 24 * 3600
     assert links.get(grant.upload_id) is None
+
+
+# Reply models (D5, D9)
+
+REPLY_MODELS = [ConvertReply, GetDocumentReply, ListAssetsReply, UploadLinkReply,
+                UploadStatusReply]
+
+
+@pytest.mark.parametrize("model", REPLY_MODELS + [AssetInfo, UploadedFile])
+def test_reply_models_forbid_unknown_keys(model):
+    with pytest.raises(ValidationError, match="extra"):
+        model.model_validate({"surprise": 1})
+
+
+def test_document_metadata_keeps_unknown_and_only_stored_keys():
+    metadata = DocumentMetadata.model_validate({"tool": "upload", "format": None, "later": 1})
+    assert metadata.model_dump(mode="json", exclude_unset=True) == {
+        "tool": "upload", "format": None, "later": 1}
+
+
+def _schema_nodes(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _schema_nodes(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_nodes(value)
+
+
+@pytest.mark.parametrize("model", REPLY_MODELS)
+def test_advertised_schemas_are_open_and_described(model):
+    schema = output_schema(model)
+    assert schema["type"] == "object"
+    for node in _schema_nodes(schema):
+        assert node.get("additionalProperties") is not False
+        for name, prop in node.get("properties", {}).items():
+            assert prop.get("description"), name
+            assert {"type", "anyOf", "$ref"} & prop.keys(), name
+
+
+# Error codes (R12, R13, D7, D8)
+
+def _service(tmp_path, local_paths=True):
+    config = PandocConfig(output_dir=tmp_path / "store", assets_dir=ASSETS_DIR)
+    config.max_input_bytes = 100
+    runner = PandocRunner()
+    runner.info = PandocInfo("3", frozenset({"markdown", "html"}), frozenset({"html"}))
+    store = DocumentStore(tmp_path / "store", "http://h:1")
+    store.ensure_directory()
+    return PandocService(config, runner, store, AssetLibrary(ASSETS_DIR), local_paths, False)
+
+
+def _raise_sites(tmp_path):
+    """(what is called, code, part of today's message, details) for each raise site"""
+    svc = _service(tmp_path)
+    http = _service(tmp_path, local_paths=False)
+    stored = svc.store.save(b"x", "a.png")
+    twin = svc.store.save(b"x", "a.png")
+    pdf = svc.store.save(b"%PDF", "a.pdf", {"output_format": "pdf"})
+    unreadable = tmp_path / "secret.md"
+    unreadable.write_text("x")
+    unreadable.chmod(0)
+    read = svc._read_input
+    return [
+        (lambda: read(None, None, None, None, None), "invalid_arguments", "Pass exactly one of",
+         None),
+        (lambda: read(None, "%%%", None, None, None), "invalid_arguments", "not valid base64",
+         None),
+        (lambda: read("", None, None, None, None), "invalid_arguments", "Input is empty", None),
+        (lambda: read("x" * 101, None, None, None, None), "input_too_large",
+         "Input is larger than 100 bytes", {"limit_bytes": 100}),
+        (lambda: read(None, None, pdf.id, None, None), "unsupported_format",
+         "Pandoc cannot read PDF documents", None),
+        (lambda: http._read_input(None, None, None, "/x.md", None), "local_paths_disabled",
+         "input_path is not available", None),
+        (lambda: read(None, None, None, str(tmp_path / "none.md"), None), "input_file_not_found",
+         "Input file not found", None),
+        (lambda: read(None, None, None, str(unreadable), None), "local_path_error",
+         "Permission denied", None),
+        (lambda: http._write_local("/x", b"x"), "local_paths_disabled",
+         "output_path is not available", None),
+        (lambda: svc._write_local(str(tmp_path), b"x"), "invalid_arguments",
+         "output_path must include a file name", None),
+        (lambda: svc._write_local(str(unreadable / "out.html"), b"x"), "local_path_error",
+         "secret.md", None),
+        (lambda: svc._read_resources(["x"] * 21, 0), "limit_exceeded",
+         "At most 20 resources", {"limit": 20}),
+        (lambda: svc._read_resources(["0" * 32], 0), "document_not_found",
+         "to use as a resource", None),
+        (lambda: svc._read_resources([stored.id, twin.id], 0), "duplicate_resource",
+         "Two resources are named 'a.png'", {"filename": "a.png"}),
+        (lambda: svc._read_resources([stored.id], 100), "input_too_large",
+         "Input and resources together", {"limit_bytes": 100}),
+        (lambda: svc.get_document("0" * 32), "document_not_found", "No stored document", None),
+        (lambda: _service(tmp_path / "empty").get_document(None), "document_not_found",
+         "No documents stored yet", None),
+        (lambda: svc.get_document("nope"), "invalid_arguments", "Not a document id", None),
+        (lambda: svc.runner.check_formats("docx", "html"), "unsupported_format",
+         "Pandoc cannot read 'docx'", None),
+        (lambda: svc.runner.check_formats("markdown", "pdf"), "unsupported_format",
+         "Pandoc cannot write 'pdf'", None),
+        (lambda: svc.assets.resolve("defaults", "../x"), "invalid_arguments", "not a path",
+         None),
+        (lambda: svc.assets.resolve("nonsense", "x"), "invalid_arguments", "Unknown asset kind",
+         None),
+        (lambda: svc.assets.resolve("defaults", "missing"), "asset_not_found",
+         "No defaults asset named 'missing'",
+         {"kind": "defaults", "available": ["academic-pdf.yaml", "report-html.yaml"]}),
+        (lambda: _full_links().create(1), "limit_exceeded", "Too many open upload links",
+         {"limit": 1}),
+    ]
+
+
+def _full_links():
+    links = UploadLinks(ttl_s=600, max_links=1)
+    links.create(1)
+    return links
+
+
+def test_raise_sites_carry_codes(tmp_path):
+    for raise_it, code, message, details in _raise_sites(tmp_path):
+        if message == "Permission denied" and os.geteuid() == 0:
+            continue  # root reads a mode-0 file (the in-image run); the write row still runs
+        with tool_errors("convert_document") as call:
+            raise_it()
+        error = finish(call, "convert_document").structured_content["error"]
+        assert (error["code"], error.get("details")) == (code, details), message
+        assert message in error["message"]
+
+
+def test_uncoded_failures(tmp_path):
+    """A bare ValueError or a raised ToolError keeps its text as invalid_arguments; a timeout
+    keeps today's text; a reply-model drift is the server's internal_error"""
+    for exc, code, text in [
+        (ValueError("bad"), "invalid_arguments", "bad"),
+        (ToolError("nope"), "invalid_arguments", "nope"),
+        (TimeoutError("Pandoc did not finish within 1 s"), "conversion_timeout",
+         "Pandoc did not finish within 1 s. Try a smaller document or a simpler output format."),
+    ]:
+        with tool_errors("t") as call:
+            raise exc
+        result = finish(call, "t")
+        assert result.structured_content["error"] == {"code": code, "message": text}
+        assert result.content[0].text == text
+    with tool_errors("list_assets") as call:
+        ListAssetsReply.model_validate({})
+    assert finish(call, "list_assets").structured_content["error"] == {
+        "code": "internal_error", "message": "list_assets failed (ValidationError)"}
+
+
+def test_internal_error_hides_its_message(caplog):
+    secret = "/data/documents/0123456789abcdef0123456789abcdef/report.docx"
+    with caplog.at_level(logging.DEBUG), tool_errors("get_document") as call:
+        raise OSError(secret)
+    result = finish(call, "get_document")
+    assert result.structured_content["error"] == {
+        "code": "internal_error", "message": "get_document failed (OSError)"}
+    assert secret not in repr(result.content) and secret not in caplog.text
+    assert "get_document failed (OSError)" in caplog.text and "test_units.py" in caplog.text
+
+
+async def test_cancellation_is_not_caught():
+    with pytest.raises(asyncio.CancelledError):
+        with tool_errors("convert_document"):
+            raise asyncio.CancelledError

@@ -9,12 +9,13 @@ from fastmcp.tools import ToolResult
 from pydantic import Field
 
 from ...pandoc_service import PandocService
-from ...results import document_result, tool_errors
+from ...replies import GetDocumentReply, output_schema
+from ...results import document_result, finish, tool_errors
 from ...runner import TEXT_EXTENSIONS
 
 
 def register_tool(mcp: FastMCP, pandoc: PandocService) -> None:
-    @mcp.tool()
+    @mcp.tool(output_schema=output_schema(GetDocumentReply))
     async def get_document(
         document: Annotated[
             str | None,
@@ -32,11 +33,13 @@ def register_tool(mcp: FastMCP, pandoc: PandocService) -> None:
         Returns its id, URL and metadata (source, formats, assets, warnings), and its content
         inline when small enough. Use it to retrieve an uploaded file or an earlier result.
         """
-        with tool_errors():
+        with tool_errors("get_document") as call:
             stored, metadata, data = pandoc.get_document(document)
-        text = data.decode("utf-8", "replace") if stored.extension in TEXT_EXTENSIONS else None
-        summary = [f"Document {stored.id}: {stored.filename} ({stored.size} bytes)",
-                   f"Download: {stored.url}"]
-        summary += [f"{key}: {value}" for key, value in metadata.items() if value]
-        return document_result(pandoc.config, stored, data, text, summary,
-                               {"metadata": metadata}, inline)
+            text = (data.decode("utf-8", "replace") if stored.extension in TEXT_EXTENSIONS
+                    else None)
+            summary = [f"Document {stored.id}: {stored.filename} ({stored.size} bytes)",
+                       f"Download: {stored.url}"]
+            summary += [f"{key}: {value}" for key, value in metadata.items() if value]
+            call.result = document_result(pandoc.config, stored, data, text, summary,
+                                          GetDocumentReply, {"metadata": metadata}, inline)
+        return finish(call, "get_document")

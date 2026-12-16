@@ -211,6 +211,10 @@ These protections apply over HTTP:
   inside the container, with mermaid's default `strict` security level (no scripts or click
   handlers). Chromium's own sandbox is off, because it needs privileges the container does not
   have. Set `PANDOC_MCP_MERMAID=false` if that is not acceptable.
+- **Capability URLs stay out of the logs.** Download and upload URLs carry their credential in
+  the path, so the server turns uvicorn's access log off and never logs a document id with its
+  filename. If you serve `create_asgi_app()` under your own uvicorn or gunicorn, turn its access
+  log off too (`--no-access-log`).
 - **Filters are trusted code.** They are whatever the administrator installed, so only install
   filters you trust.
 

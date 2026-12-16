@@ -1,7 +1,10 @@
 import base64
 import contextlib
 import io
+import json
+import logging
 import struct
+import subprocess
 import zipfile
 import zlib
 
@@ -21,6 +24,7 @@ from .protocol import (
     PANDOC_TOOLS,
     TOKEN,
     blob,
+    call,
     docx_text,
     make_server,
     open_client,
@@ -136,32 +140,53 @@ async def test_filters_and_defaults(server):
     assert "page-break-after" in html and "<!DOCTYPE html>" in html
 
 
-@pytest.mark.parametrize("args, message", [
-    ({"output_format": "html"}, "exactly one of"),
-    ({"contents": "x", "document": "y", "output_format": "html"}, "exactly one of"),
-    ({"contents": "x", "output_format": "nonsense"}, "cannot write 'nonsense'"),
-    ({"contents": "x", "input_format": "pdf", "output_format": "html"}, "cannot read 'pdf'"),
-    ({"contents_base64": "%%%", "filename": "a.docx", "output_format": "md"}, "not valid base64"),
-    ({"contents_base64": "aGVsbG8=", "output_format": "html"}, "Cannot tell the input format"),
-    ({"contents": "x", "output_format": "html", "filters": ["../../bin/sh"]}, "not a path"),
-    ({"contents": "x", "output_format": "html", "defaults": "/etc/passwd"}, "not a path"),
-    ({"contents": "x", "output_format": "html", "template": "../x"}, "not a path"),
-    ({"contents": "x", "output_format": "html", "reference_doc": "default"}, "only applies"),
-    ({"document": "0" * 32, "output_format": "html"}, "No stored document"),
-])
-async def test_bad_requests_are_tool_errors(server, args, message):
+async def failure(server, args: dict, tool: str = "convert_document") -> dict:
+    """The error envelope of a call that must fail, called the way the suite's mode calls;
+    a FastMCP client raises ToolError with its message"""
     async with open_client(server) as client:
-        with pytest.raises(ToolError, match=message):
-            await client.call_tool("convert_document", args)
+        result = await call(client.client, client.mode, tool, args)
+        with pytest.raises(ToolError) as raised:
+            await client.call_tool(tool, args)
+    assert result.is_error is True
+    error = result.structured_content["error"]
+    assert str(raised.value) == error["message"] == result.content[0].text
+    return error
+
+
+@pytest.mark.parametrize("args, code, message", [
+    ({"output_format": "html"}, "invalid_arguments", "exactly one of"),
+    ({"contents": "x", "document": "y", "output_format": "html"}, "invalid_arguments",
+     "exactly one of"),
+    ({"contents": "x", "output_format": "nonsense"}, "unsupported_format",
+     "cannot write 'nonsense'"),
+    ({"contents": "x", "input_format": "pdf", "output_format": "html"}, "unsupported_format",
+     "cannot read 'pdf'"),
+    ({"contents_base64": "%%%", "filename": "a.docx", "output_format": "md"},
+     "invalid_arguments", "not valid base64"),
+    ({"contents_base64": "aGVsbG8=", "output_format": "html"}, "invalid_arguments",
+     "Cannot tell the input format"),
+    ({"contents": "x", "output_format": "html", "filters": ["../../bin/sh"]},
+     "invalid_arguments", "not a path"),
+    ({"contents": "x", "output_format": "html", "defaults": "/etc/passwd"},
+     "invalid_arguments", "not a path"),
+    ({"contents": "x", "output_format": "html", "template": "../x"}, "invalid_arguments",
+     "not a path"),
+    ({"contents": "x", "output_format": "html", "reference_doc": "default"},
+     "invalid_arguments", "only applies"),
+    ({"document": "0" * 32, "output_format": "html"}, "document_not_found",
+     "No stored document"),
+])
+async def test_bad_requests_are_coded_errors(server, args, code, message):
+    error = await failure(server, args)
+    assert error["code"] == code and message in error["message"]
 
 
 async def test_oversize_input(server):
     server.service.pandoc.config.max_input_bytes = 1024
-    async with open_client(server) as client:
-        with pytest.raises(ToolError, match="larger than 1024"):
-            await client.call_tool("convert_document", {
-                "contents_base64": base64.b64encode(b"x" * 2000).decode(),
-                "filename": "a.md", "output_format": "html"})
+    error = await failure(server, {"contents_base64": base64.b64encode(b"x" * 2000).decode(),
+                                   "filename": "a.md", "output_format": "html"})
+    assert error["code"] == "input_too_large" and "larger than 1024" in error["message"]
+    assert error["details"] == {"limit_bytes": 1024}
 
 
 async def test_local_paths_in_stdio(server, tmp_path):
@@ -190,6 +215,7 @@ async def test_sandbox_keeps_server_files_out_of_outputs(server, sandbox, embedd
     async with open_client(server) as client:
         result = await client.call_tool("convert_document", {
             "contents": "![x](/etc/hostname)\n", "output_format": "docx"})
+    assert result.is_error is False
     with zipfile.ZipFile(io.BytesIO(base64.b64decode(result.content[1].resource.blob))) as z:
         assert any(n.startswith("word/media/") for n in z.namelist()) is embedded
     assert any("hostname" in w for w in result.structured_content["warnings"]) is sandbox
@@ -326,15 +352,135 @@ async def test_resources_reject_duplicates(server):
 
 @requires_xelatex
 async def test_tex_cannot_read_server_files(server):
-    async with open_client(server) as client:
-        with pytest.raises(ToolError, match="outside its own directory"):
-            await client.call_tool("convert_document", {
-                "contents": "Text.\n\n\\input{/etc/passwd}\n", "output_format": "pdf"})
+    error = await failure(server, {"contents": "Text.\n\n\\input{/etc/passwd}\n",
+                                   "output_format": "pdf"})
+    assert error["code"] == "conversion_failed"
+    assert "outside its own directory" in error["details"]["hint"]
+    assert error["message"].endswith(error["details"]["hint"])
 
 
 async def test_timeout_is_enforced(server):
     server.service.pandoc.runner.timeout_s = 0.01
+    error = await failure(server, {"contents": MARKDOWN, "output_format": "docx"})
+    assert error["code"] == "conversion_timeout" and "did not finish" in error["message"]
+
+
+# Inline availability (R11, D6)
+
+@pytest.mark.parametrize("output_format, limits, inline, expected", [
+    ("html", {}, True, ("text", None)),
+    ("docx", {}, True, ("resource", None)),
+    ("docx", {}, False, ("none", "not_requested")),
+    ("html", {}, False, ("none", "not_requested")),
+    ("docx", {"max_inline_bytes": 10}, True, ("none", "too_large")),
+    ("html", {"max_inline_chars": 10}, True, ("none", "too_large")),
+])
+async def test_inline_availability(server, output_format, limits, inline, expected):
+    for key, value in limits.items():
+        setattr(server.service.pandoc.config, key, value)
     async with open_client(server) as client:
-        with pytest.raises(ToolError, match="did not finish"):
-            await client.call_tool("convert_document", {
-                "contents": MARKDOWN, "output_format": "docx"})
+        made = await client.call_tool("convert_document", {
+            "contents": MARKDOWN, "output_format": output_format, "inline": inline})
+        fetched = await client.call_tool("get_document", {
+            "document": made.structured_content["id"], "inline": inline})
+    for result in (made, fetched):
+        reply = result.structured_content
+        assert (reply["inline_content"], reply["not_inline_reason"]) == expected
+        if expected[0] == "none":
+            assert len(result.content) == 1
+        else:
+            assert result.content[1].type == expected[0]
+
+
+async def test_internal_error_keeps_paths_out(server, tool_discovery, caplog, monkeypatch):
+    """A tool's unexpected fault reports and logs only the tool and class (R13, R14)"""
+    secret = "/secret/0123456789abcdef0123456789abcdef/x.md"
+
+    def broken(document):
+        raise OSError(secret)
+
+    monkeypatch.setattr(server.service.pandoc, "get_document", broken)
+    with caplog.at_level(logging.DEBUG):
+        async with open_client(server) as client:
+            result = await call(client.client, tool_discovery, "get_document", {})
+    assert result.is_error is True
+    assert result.structured_content == {"error": {
+        "code": "internal_error", "message": "get_document failed (OSError)"}}
+    assert secret not in result.model_dump_json() and secret not in caplog.text
+
+
+# Capability URLs stay out of the logs (R14, D11)
+
+def test_http_run_turns_the_access_log_off(app_config, monkeypatch):
+    server = make_server(app_config, mode="http", token=TOKEN)
+    server.service.initialize()
+    server._mcp_app = server.create_mcp_app()
+    seen = {}
+    monkeypatch.setattr(type(server._mcp_app), "run",
+                        lambda self, **kwargs: seen.update(kwargs))
+    server.run_http_transport()
+    assert seen == {"transport": "http", "host": app_config.server.host,
+                    "port": app_config.server.port, "log_level": seen["log_level"],
+                    "uvicorn_config": {"access_log": False}}
+
+
+async def test_upload_log_has_no_filename_or_token(app_config, caplog):
+    async with http_server(app_config) as (server, client, http):
+        async with client:
+            link = await client.call_tool("create_upload_link", {"max_files": 1})
+            url = link.structured_content["upload_url"]
+            token = url.rsplit("/", 1)[1]
+            with caplog.at_level(logging.DEBUG):
+                response = await http.post(url.removeprefix(BASE_URL),
+                                           files={"file": ("quarterly-secret.md", b"# Hi")})
+    assert response.status_code == 200
+    # the server's lines only: the test's own httpx client logs the URL it requested
+    server_log = "\n".join(r.getMessage() for r in caplog.records if r.name != "httpx")
+    assert "Stored upload" in server_log
+    assert "quarterly-secret" not in server_log and token not in server_log
+    assert "/upload/" not in server_log
+
+
+# Pandoc's two roles (R16, D10)
+
+def made_by_pandoc(output_format: str) -> bytes:
+    """MARKDOWN as a binary format, written by pandoc itself"""
+    return subprocess.run(["pandoc", "--from", "markdown", "--to", output_format, "-o", "-"],
+                          input=MARKDOWN.encode(), capture_output=True, check=True).stdout
+
+
+INGEST = {
+    "docx": lambda: {"contents_base64": base64.b64encode(made_by_pandoc("docx")).decode(),
+                     "filename": "in.docx"},
+    "epub": lambda: {"contents_base64": base64.b64encode(made_by_pandoc("epub")).decode(),
+                     "filename": "in.epub"},
+    "html": lambda: {"contents": "<h1>Title</h1><p>Some <em>emphasis</em></p>",
+                     "input_format": "html"},
+}
+
+
+@pytest.mark.parametrize("source", INGEST)
+async def test_ingestion_to_markdown_and_json(server, source):
+    async with open_client(server) as client:
+        markdown = await client.call_tool("convert_document", {
+            **INGEST[source](), "output_format": "gfm"})
+        ast = await client.call_tool("convert_document", {
+            **INGEST[source](), "output_format": "json"})
+    assert "Title" in markdown.content[1].text and "*emphasis*" in markdown.content[1].text
+    assert ast.structured_content["mime_type"] == "application/json"
+    assert ast.structured_content["inline_content"] == "text"
+    assert "pandoc-api-version" in json.loads(ast.content[1].text)
+
+
+@pytest.mark.parametrize("output_format, check", [
+    pytest.param("pdf", lambda data: data[:4] == b"%PDF", marks=requires_xelatex),
+    ("docx", lambda data: "emphasis" in docx_text(data)),
+    ("pptx", lambda data: any(n.startswith("ppt/slides/")
+                              for n in zipfile.ZipFile(io.BytesIO(data)).namelist())),
+])
+async def test_publishing_from_markdown(server, output_format, check):
+    async with open_client(server) as client:
+        result = await client.call_tool("convert_document", {
+            "contents": MARKDOWN, "output_format": output_format})
+    assert result.structured_content["inline_content"] == "resource"
+    assert check(blob(result))

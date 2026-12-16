@@ -159,6 +159,7 @@ class PandocMCPService(BaseService):
                 document = pandoc.store_upload(data, filename, grant.upload_id)
                 pandoc.uploads.record(grant, document.id)
                 stored.append({"filename": document.filename, "size": document.size})
-                logger.info(f"Stored upload {document.id} ({document.filename}, "
-                            f"{document.size} bytes) for {grant.upload_id}")
+                # no filename: with the id it would make the document's download URL (R14)
+                logger.info(f"Stored upload {document.id} ({document.size} bytes) "
+                            f"for {grant.upload_id}")
             return JSONResponse({"files": stored, "remaining": grant.remaining})

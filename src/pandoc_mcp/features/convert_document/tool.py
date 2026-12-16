@@ -9,11 +9,12 @@ from fastmcp.tools import ToolResult
 from pydantic import Field
 
 from ...pandoc_service import PandocService
-from ...results import document_result, tool_errors
+from ...replies import ConvertReply, output_schema
+from ...results import document_result, finish, tool_errors
 
 
 def register_tool(mcp: FastMCP, pandoc: PandocService) -> None:
-    @mcp.tool()
+    @mcp.tool(output_schema=output_schema(ConvertReply))
     async def convert_document(
         output_format: Annotated[
             str,
@@ -105,7 +106,7 @@ def register_tool(mcp: FastMCP, pandoc: PandocService) -> None:
         server and returned with its id and download URL; text output also comes back inline,
         binary output (docx, pdf, ...) as an embedded base64 file when small enough.
         """
-        with tool_errors():
+        with tool_errors("convert_document") as call:
             result = await pandoc.convert(
                 output_format,
                 contents=contents,
@@ -125,16 +126,17 @@ def register_tool(mcp: FastMCP, pandoc: PandocService) -> None:
                 render_mermaid=render_mermaid,
                 resources=resources,
             )
-        doc = result.document
-        summary = [f"Converted to {result.output_format}: {doc.filename} ({doc.size} bytes), "
-                   f"id {doc.id}", f"Download: {doc.url}"]
-        if result.saved_to:
-            summary.append(f"Saved to: {result.saved_to}")
-        if result.warnings:
-            summary += ["Pandoc warnings:", *(f"- {w}" for w in result.warnings)]
-        return document_result(
-            pandoc.config, doc, result.data, result.text, summary,
-            {"format": result.output_format, "warnings": result.warnings,
-             "saved_to": str(result.saved_to) if result.saved_to else None},
-            inline,
-        )
+            doc = result.document
+            summary = [f"Converted to {result.output_format}: {doc.filename} "
+                       f"({doc.size} bytes), id {doc.id}", f"Download: {doc.url}"]
+            if result.saved_to:
+                summary.append(f"Saved to: {result.saved_to}")
+            if result.warnings:
+                summary += ["Pandoc warnings:", *(f"- {w}" for w in result.warnings)]
+            call.result = document_result(
+                pandoc.config, doc, result.data, result.text, summary, ConvertReply,
+                {"format": result.output_format, "warnings": result.warnings,
+                 "saved_to": str(result.saved_to) if result.saved_to else None},
+                inline,
+            )
+        return finish(call, "convert_document")

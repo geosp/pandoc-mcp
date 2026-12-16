@@ -96,6 +96,20 @@ class PandocMCPServer(BaseMCPServer):
             self.service_description, has_detailed=bool(self.instructions))
         return f"{kit_text}\n\n{BOOTSTRAP_RULES}"
 
+    def run_http_transport(self) -> None:
+        """The kit's HTTP run with uvicorn's access log off: its request lines would hold
+        upload tokens and document ids with filenames, the capability URLs (R14, D11)"""
+        assert self._mcp_app is not None
+        logger.info(f"Starting {self.service_title} with HTTP transport")
+        logger.info(f"MCP endpoint: {self.http_endpoint_url()}")
+        self._mcp_app.run(
+            transport="http",
+            host=self.config.host,
+            port=self.config.port,
+            log_level=logging.getLevelName(logging.getLogger().getEffectiveLevel()).lower(),
+            uvicorn_config={"access_log": False},
+        )
+
     def create_auth_provider(self) -> TokenVerifier | None:
         token = self.pandoc_config.token
         return BearerTokenVerifier(token) if token is not None else None

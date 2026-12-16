@@ -20,6 +20,17 @@ from typing import Any
 from .assets import AssetLibrary
 from .config import PandocConfig
 from .documents import DocumentStore, StoredDocument, safe_filename
+from .errors import (
+    DocumentNotFound,
+    DuplicateResource,
+    InputFileNotFound,
+    InputTooLarge,
+    InvalidArguments,
+    LimitExceeded,
+    LocalPathError,
+    LocalPathsDisabled,
+    UnsupportedFormat,
+)
 from .runner import (
     INPUT_BY_EXTENSION,
     PandocRunner,
@@ -105,7 +116,7 @@ class PandocService:
         extra_files = self._read_resources(resources or [], len(source.data))
         input_format = input_format or source.format
         if not input_format:
-            raise ValueError("Cannot tell the input format: pass input_format, or a filename "
+            raise InvalidArguments("Cannot tell the input format: pass input_format, or a filename "
                              "with a known extension (e.g. report.docx)")
         output_format = output_format.strip()
         self.runner.check_formats(input_format, output_format)
@@ -151,7 +162,7 @@ class PandocService:
                 args += ["--variable", "geometry:margin=1in"]
             if reference_doc:
                 if base_format(output_format) not in REFERENCE_DOC_FORMATS:
-                    raise ValueError("reference_doc only applies to docx, odt and pptx output")
+                    raise InvalidArguments("reference_doc only applies to docx, odt and pptx output")
                 asset = self.assets.resolve("reference-docs", reference_doc)
                 args.append(f"--reference-doc={asset.path}")
                 used_assets["reference_doc"] = asset.name
@@ -178,7 +189,7 @@ class PandocService:
                 used_assets.setdefault("filters", []).append(asset.name)
             for key, value in (metadata or {}).items():
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
-                    raise ValueError(f"Invalid metadata key: '{key}'")
+                    raise InvalidArguments(f"Invalid metadata key: '{key}'")
                 args += ["--metadata", f"{key}={value}"]
 
             args.append(input_file.name)
@@ -209,20 +220,23 @@ class PandocService:
     def _read_resources(self, refs: list[str], input_size: int) -> dict[str, bytes]:
         """Stored documents to place next to the input, by file name"""
         if len(refs) > MAX_RESOURCES:
-            raise ValueError(f"At most {MAX_RESOURCES} resources per conversion")
+            raise LimitExceeded(f"At most {MAX_RESOURCES} resources per conversion",
+                                limit=MAX_RESOURCES)
         files: dict[str, bytes] = {}
         total = input_size
         for ref in refs:
             stored = self.store.get(_document_id(ref))
             if stored is None:
-                raise ValueError(f"No stored document '{ref}' to use as a resource")
+                raise DocumentNotFound(f"No stored document '{ref}' to use as a resource")
             if stored.filename in files:
-                raise ValueError(f"Two resources are named '{stored.filename}'; "
-                                 "upload one under a different name")
+                raise DuplicateResource(f"Two resources are named '{stored.filename}'; "
+                                        "upload one under a different name",
+                                        filename=stored.filename)
             total += stored.size
             if total > self.config.max_input_bytes:
-                raise ValueError(f"Input and resources together are larger than "
-                                 f"{self.config.max_input_bytes} bytes")
+                raise InputTooLarge(f"Input and resources together are larger than "
+                                    f"{self.config.max_input_bytes} bytes",
+                                    limit_bytes=self.config.max_input_bytes)
             files[stored.filename] = stored.path.read_bytes()
         return files
 
@@ -230,12 +244,12 @@ class PandocService:
         if document:
             stored = self.store.get(_document_id(document))
             if stored is None:
-                raise ValueError(f"No stored document '{document}' (documents are kept for "
+                raise DocumentNotFound(f"No stored document '{document}' (documents are kept for "
                                  f"{self.config.retention_days:g} days)")
         else:
             stored = self.store.latest()
             if stored is None:
-                raise ValueError("No documents stored yet")
+                raise DocumentNotFound("No documents stored yet")
         return stored, self.store.metadata(stored), stored.path.read_bytes()
 
     def _read_input(self, contents: str | None, contents_base64: str | None,
@@ -245,7 +259,7 @@ class PandocService:
                                           ("document", document),
                                           ("input_path", input_path)) if value is not None]
         if len(given) != 1:
-            raise ValueError("Pass exactly one of contents, contents_base64, document or "
+            raise InvalidArguments("Pass exactly one of contents, contents_base64, document or "
                              f"input_path (got {', '.join(given) or 'none'})")
         guessed = _format_from_name(filename) if filename else None
 
@@ -256,42 +270,51 @@ class PandocService:
             try:
                 data = base64.b64decode(re.sub(r"\s+", "", contents_base64), validate=True)
             except (binascii.Error, ValueError) as e:
-                raise ValueError(f"contents_base64 is not valid base64: {e}") from e
+                raise InvalidArguments(f"contents_base64 is not valid base64: {e}") from e
             source = _Input(data, filename or "document", guessed, "inline base64")
         elif document is not None:
             stored, meta, data = self.get_document(document)
             fmt = guessed or meta.get("format") or meta.get("output_format") \
                 or _format_from_name(stored.filename)
             if fmt and base_format(fmt) == "pdf":
-                raise ValueError("Pandoc cannot read PDF documents")
+                raise UnsupportedFormat("Pandoc cannot read PDF documents")
             source = _Input(data, filename or stored.filename, fmt, f"document {stored.id}")
         else:
             if not self.local_paths:
-                raise ValueError("input_path is not available on this server: pass contents, "
-                                 "contents_base64 or a document id")
+                raise LocalPathsDisabled("input_path is not available on this server: pass "
+                                         "contents, contents_base64 or a document id")
             path = Path(input_path).expanduser().resolve()
             if not path.is_file():
-                raise ValueError(f"Input file not found: {input_path}")
-            if path.stat().st_size > self.config.max_input_bytes:
-                raise ValueError(f"Input is larger than {self.config.max_input_bytes} bytes")
-            source = _Input(path.read_bytes(), filename or path.name,
+                raise InputFileNotFound(f"Input file not found: {input_path}")
+            try:
+                if path.stat().st_size > self.config.max_input_bytes:
+                    raise InputTooLarge(f"Input is larger than {self.config.max_input_bytes} "
+                                        "bytes", limit_bytes=self.config.max_input_bytes)
+                data = path.read_bytes()
+            except OSError as e:  # the caller's own path, on a local stdio server
+                raise LocalPathError(str(e)) from e
+            source = _Input(data, filename or path.name,
                             guessed or _format_from_name(path.name), str(path), path.parent)
 
         if len(source.data) > self.config.max_input_bytes:
-            raise ValueError(f"Input is larger than {self.config.max_input_bytes} bytes")
+            raise InputTooLarge(f"Input is larger than {self.config.max_input_bytes} bytes",
+                                limit_bytes=self.config.max_input_bytes)
         if not source.data:
-            raise ValueError("Input is empty")
+            raise InvalidArguments("Input is empty")
         return source
 
     def _write_local(self, output_path: str, data: bytes) -> Path:
         if not self.local_paths:
-            raise ValueError("output_path is not available on this server: use the returned "
-                             "document URL or inline content")
+            raise LocalPathsDisabled("output_path is not available on this server: use the "
+                                     "returned document URL or inline content")
         path = Path(output_path).expanduser().resolve()
         if path.is_dir():
-            raise ValueError(f"output_path must include a file name: {output_path}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+            raise InvalidArguments(f"output_path must include a file name: {output_path}")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        except OSError as e:  # the caller's own path, on a local stdio server
+            raise LocalPathError(str(e)) from e
         return path
 
     def _purge_if_due(self) -> None:
@@ -306,7 +329,7 @@ class PandocService:
 def _document_id(ref: str) -> str:
     match = DOCUMENT_REF.search(ref.strip())
     if not match:
-        raise ValueError(f"Not a document id or URL from this server: '{ref}'")
+        raise InvalidArguments(f"Not a document id or URL from this server: '{ref}'")
     return match.group(1)
 
 

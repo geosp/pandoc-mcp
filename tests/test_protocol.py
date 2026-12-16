@@ -11,10 +11,13 @@ import logging
 import re
 import zipfile
 
+import jsonschema
 import pytest
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from mcp_service_kit import BaseServerConfig
 
+from pandoc_mcp.replies import ConvertReply
 from pandoc_mcp.server import INSTRUCTIONS
 
 from .conftest import requires_pandoc
@@ -27,6 +30,7 @@ from .protocol import (
     TRANSPORTS,
     call,
     connect,
+    contracts,
     docx_text,
     make_server,
     protocol,
@@ -74,6 +78,29 @@ async def test_eager_from_environment_only(app_config):
     async with connect(app_config, "stdio", None, env={"MCP_TOOL_DISCOVERY": "eager"}) as conn:
         names = {t.name for t in await conn.client.list_tools()}
     assert names == PANDOC_TOOLS
+
+
+# ------------------------------------------------------------------ R9, R10 · typed contracts
+
+def validate(result, schemas: dict, name: str) -> None:
+    """A success's structured content against the tool's advertised schema"""
+    assert result.is_error is False, result
+    jsonschema.validate(result.structured_content, schemas[name])
+
+
+@requires_pandoc
+@pytest.mark.parametrize("transport", TRANSPORTS)
+async def test_contracts_match_across_modes(app_config, transport):
+    """Each tool's outputSchema is an object, the same from tools/list and from search_tools"""
+    by_mode = {}
+    for mode in DISCOVERY_MODES:
+        async with connect(app_config, transport, mode) as conn:
+            by_mode[mode] = await contracts(conn.client, mode)
+    assert by_mode["eager"] == by_mode["dynamic"]
+    assert set(by_mode["eager"]) == PANDOC_TOOLS
+    for name, schema in by_mode["eager"].items():
+        assert schema["type"] == "object", name
+        jsonschema.Draft202012Validator.check_schema(schema)
 
 
 # ------------------------------------------------------------------ R5 · proxied equals direct
@@ -127,10 +154,14 @@ async def test_proxied_equals_direct(app_config, transport, case):
     name, args = PARITY_CASES[case]
     async with connect(app_config, transport, "dynamic") as conn:
         direct, proxied = await both_ways(conn.client, name, args)
+        schemas = await contracts(conn.client, "dynamic")
     # upload links need the HTTP server: on memory and stdio the tool refuses
     failing = case in FAILING or (case == "upload link" and transport != "http")
     assert direct.is_error is failing
     assert normalized(proxied) == normalized(direct)
+    if not failing:
+        validate(direct, schemas, name)
+        validate(proxied, schemas, name)
 
 
 @requires_pandoc
@@ -141,8 +172,10 @@ async def test_proxied_equals_direct_get_document(app_config, transport):
             "contents": MARKDOWN, "output_format": "docx"})
         args = {"document": made.structured_content["id"]}
         direct, proxied = await both_ways(conn.client, "get_document", args)
-    assert direct.is_error is False
+        schemas = await contracts(conn.client, "dynamic")
     assert normalized(proxied) == normalized(direct)
+    validate(direct, schemas, "get_document")
+    validate(proxied, schemas, "get_document")
 
 
 @requires_pandoc
@@ -153,8 +186,10 @@ async def test_proxied_equals_direct_check_upload(app_config):
         assert (await conn.http.post(url, files={"file": ("a.md", b"# Hi")})).status_code == 200
         args = {"upload_id": link.structured_content["upload_id"]}
         direct, proxied = await both_ways(conn.client, "check_upload", args)
-    assert direct.is_error is False and direct.structured_content["files"]
+        schemas = await contracts(conn.client, "dynamic")
+    assert direct.structured_content["files"]
     assert proxied.model_dump() == direct.model_dump()
+    validate(direct, schemas, "check_upload")
 
 
 # ------------------------------------------------------------------ R6 · exact-name search
@@ -236,6 +271,9 @@ async def conversions(client, mode):
         "contents": MARKDOWN, "output_format": "html", "standalone": False})
     docx = await call(client, mode, "convert_document", {
         "contents": MARKDOWN, "output_format": "docx"})
+    schemas = await contracts(client, mode)
+    validate(html, schemas, "convert_document")
+    validate(docx, schemas, "convert_document")
     return normalized(html), normalized(docx)
 
 
@@ -289,6 +327,10 @@ async def test_upload_flow_and_download_over_http(app_config, mode):
         assert stored["filename"] == "notes.md"
         converted = await call(conn.client, mode, "convert_document", {
             "document": stored["id"], "output_format": "html", "inline": False})
+        schemas = await contracts(conn.client, mode)
+        for name, result in (("create_upload_link", link), ("check_upload", checked),
+                             ("convert_document", converted)):
+            validate(result, schemas, name)
         download = await conn.http.get(
             converted.structured_content["url"].removeprefix(BASE_URL))
     assert download.status_code == 200 and "<em>emphasis</em>" in download.text
@@ -300,3 +342,126 @@ async def test_upload_link_refused_on_stdio(app_config, mode):
     async with connect(app_config, "stdio", mode) as conn:
         result = await call(conn.client, mode, "create_upload_link", {})
     assert result.is_error is True and "input_path instead" in result.content[0].text
+
+
+# ------------------------------------------------------------------ R12, R13 · error codes
+
+def _two_charts(server, tmp_path):
+    store = server.service.pandoc.store
+    return {"resources": [store.save(b"x", "c.png").id, store.save(b"x", "c.png").id]}
+
+
+def _small_input(server, tmp_path):
+    server.service.pandoc.config.max_input_bytes = 1024
+    return {}
+
+
+def _tiny_timeout(server, tmp_path):
+    server.service.pandoc.runner.timeout_s = 0.01
+    return {}
+
+
+def _broken_store(server, tmp_path):
+    def broken(document):
+        raise OSError("/secret/path")
+    server.service.pandoc.get_document = broken
+    return {}
+
+
+def _file_as_folder(server, tmp_path):
+    (tmp_path / "file.txt").write_text("x")
+    return {"output_path": str(tmp_path / "file.txt" / "out.html")}
+
+
+# code: (transport, tool, arguments, setup returning extra arguments, part of the message)
+ERROR_CASES = {
+    "invalid_arguments": ("memory", "convert_document", {"output_format": "html"}, None,
+                          "Pass exactly one of"),
+    "unsupported_format": ("memory", "convert_document",
+                           {"contents": "x", "output_format": "nonsense"}, None,
+                           "cannot write 'nonsense'"),
+    "input_too_large": ("memory", "convert_document",
+                        {"contents": "x" * 2000, "output_format": "html"}, _small_input,
+                        "larger than 1024 bytes"),
+    "limit_exceeded": ("memory", "convert_document",
+                       {"contents": "x", "output_format": "html", "resources": ["x"] * 21},
+                       None, "At most 20 resources"),
+    "document_not_found": ("memory", "get_document", {"document": "0" * 32}, None,
+                           "No stored document"),
+    "asset_not_found": ("memory", "convert_document",
+                        {"contents": "x", "output_format": "html", "defaults": "missing"},
+                        None, "No defaults asset named 'missing'"),
+    "duplicate_resource": ("memory", "convert_document",
+                           {"contents": "x", "output_format": "html"}, _two_charts,
+                           "Two resources are named 'c.png'"),
+    "local_paths_disabled": ("http", "convert_document",
+                             {"input_path": "/x.md", "output_format": "html"}, None,
+                             "input_path is not available"),
+    "input_file_not_found": ("stdio", "convert_document",
+                             {"input_path": "/nonexistent.md", "output_format": "html"}, None,
+                             "Input file not found"),
+    "local_path_error": ("stdio", "convert_document",
+                         {"contents": "x", "output_format": "html"}, _file_as_folder,
+                         "file.txt"),
+    "needs_http": ("memory", "create_upload_link", {}, None, "Upload links need the HTTP"),
+    "unknown_upload": ("http", "check_upload", {"upload_id": "nope"}, None,
+                       "Unknown or expired upload_id 'nope'"),
+    "conversion_failed": ("memory", "convert_document",
+                          {"contents": "not json", "input_format": "json",
+                           "output_format": "html"}, None, "Pandoc failed:"),
+    "conversion_timeout": ("memory", "convert_document",
+                           {"contents": MARKDOWN, "output_format": "docx"}, _tiny_timeout,
+                           "did not finish"),
+    "internal_error": ("memory", "get_document", {}, _broken_store,
+                       "get_document failed (OSError)"),
+}
+
+
+@requires_pandoc
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+@pytest.mark.parametrize("code", ERROR_CASES)
+async def test_error_codes(app_config, tmp_path, code, mode):
+    """Each code comes back as isError with its envelope, the same direct and proxied; a
+    FastMCP client still raises ToolError with the message"""
+    transport, tool, args, setup, message = ERROR_CASES[code]
+    async with connect(app_config, transport, mode) as conn:
+        args = {**args, **(setup(conn.server, tmp_path) if setup else {})}
+        results = [await conn.client.call_tool_mcp(tool, args)]
+        if mode == "dynamic":
+            results.append(await call(conn.client, mode, tool, args))
+        with pytest.raises(ToolError) as raised:
+            await conn.client.call_tool(tool, args)
+    for result in results:
+        assert result.is_error is True
+        error = result.structured_content["error"]
+        assert error["code"] == code and message in error["message"]
+        assert result.content[0].text == error["message"]
+    assert normalized(results[-1]) == normalized(results[0])
+    assert str(raised.value) == results[0].content[0].text
+
+
+@requires_pandoc
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+@pytest.mark.parametrize("transport", ["memory", "http"])
+async def test_reply_breaking_its_schema(app_config, transport, mode, monkeypatch, caplog):
+    """The kit turns a reply that breaks its schema into output_validation_failed, with the
+    payload in details; the payload's URL reaches no log line (R9, R14)"""
+    real = ConvertReply.structured
+
+    def broken(self):
+        return {**real(self), "size": "large"}
+
+    monkeypatch.setattr(ConvertReply, "structured", broken)
+    with caplog.at_level(logging.DEBUG):
+        async with connect(app_config, transport, mode) as conn:
+            result = await call(conn.client, mode, "convert_document", {
+                "contents": MARKDOWN, "output_format": "html"})
+    assert result.is_error is True
+    error = result.structured_content["error"]
+    assert error["code"] == "output_validation_failed"
+    payload = error["details"]["structured_content"]
+    assert payload["size"] == "large" and "/documents/" in payload["url"]
+    server_lines = [r.getMessage() for r in caplog.records if r.name != "httpx"]
+    assert not any("/documents/" in line for line in server_lines)
+    # an id alone may be logged; with its filename it would make the download URL
+    assert not any(payload["id"] in line and payload["filename"] in line for line in server_lines)

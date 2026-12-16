@@ -1,9 +1,9 @@
 ---
 phase: 2
 title: Typed tool contracts and v0.2.0 (#1)
-status: approved
-branch: null
-base: null
+status: in-progress
+branch: feat/3-kit-upgrade-typed-contracts
+base: eed0d7d61d36f1f4f2cbe2bdee77237ab56c6934
 delivers: [R9, R10, R11, R12, R13, R14, R15, R16, R17, R18]
 design_review: { status: passed, rounds: 2, last: 2026-12-15 }
 impl_review: { status: none, rounds: 0, last: null }
@@ -23,34 +23,34 @@ the owner to tag. This phase starts from phase 01's committed, reviewed result (
 
 ### 1. Audit
 
-- [ ] 1.1 Check notes.md#audit against the wire on phase 01's code. Capture each tool's actual `structuredContent` and content-block types in both modes, over memory and HTTP. Fix the table where it is wrong, and propose an `update` if a gap changes scope (R10). Verify: the table matches captured output for all five tools.
+- [x] 1.1 Check notes.md#audit against the wire on phase 01's code. Capture each tool's actual `structuredContent` and content-block types in both modes, over memory and HTTP. Fix the table where it is wrong, and propose an `update` if a gap changes scope (R10). Verify: the table matches captured output for all five tools.
 
 ### 2. Reply models and schemas
 
-- [ ] 2.1 Add `src/pandoc_mcp/replies.py` with the models in notes.md#d5 and the `output_schema(Model)` helper, which advertises the schema open to added keys (D5, D6, D9). Verify: unit tests show each model rejects an unknown top-level key while building; `DocumentMetadata` accepts one; the advertised schemas have no `additionalProperties: false`; every schema property has a description.
-- [ ] 2.2 Each tool declares `output_schema=` from its model and builds its structured content through that model. `document_result` sets `inline_content` and `not_inline_reason`, and its text blocks are unchanged (R9, R10, R11). Verify: the existing tests pass unchanged (except `test_conversion_error_hints`, which task 3.2 rewrites); new tests cover the three inline cases of R11 and a text output above `max_inline_chars`.
+- [x] 2.1 Add `src/pandoc_mcp/replies.py` with the models in notes.md#d5 and the `output_schema(Model)` helper, which advertises the schema open to added keys (D5, D6, D9). Verify: unit tests show each model rejects an unknown top-level key while building; `DocumentMetadata` accepts one; the advertised schemas have no `additionalProperties: false`; every schema property has a description.
+- [x] 2.2 Each tool declares `output_schema=` from its model and builds its structured content through that model. `document_result` sets `inline_content` and `not_inline_reason`, and its text blocks are unchanged (R9, R10, R11). Verify: the existing tests pass unchanged (except `test_conversion_error_hints`, which task 3.2 rewrites); new tests cover the three inline cases of R11 and a text output above `max_inline_chars`.
 
 ### 3. Errors
 
-- [ ] 3.1 Add `src/pandoc_mcp/errors.py` with `ToolProblem(ValueError)` (`code`, optional `details`) and one subclass per code in notes.md#d8. Raise them where the table says, keeping each message. Catch `OSError` on local paths as `local_path_error`, and turn the four `ToolError` raises in the upload tools into coded problems (R12, D7, D8). Verify: `tests/test_units.py` asserts the code and the unchanged message for each raise site it reaches without pandoc.
-- [ ] 3.2 Rework `results.tool_errors` into notes.md#d7's `with tool_errors(tool) as call:` … `return finish(call, tool)`, with its mapping table. `internal_error` is logged by tool and exception class only. Wrap all five tools' whole bodies, and rewrite `test_conversion_error_hints` to the returned result (R12, R13, R14). Verify: a test makes a tool raise `OSError("/secret/<id>/x.md")` and sees `internal_error` with no path in the content, the structured content or the log; a `CancelledError` still propagates.
+- [x] 3.1 Add `src/pandoc_mcp/errors.py` with `ToolProblem(ValueError)` (`code`, optional `details`) and one subclass per code in notes.md#d8. Raise them where the table says, keeping each message. Catch `OSError` on local paths as `local_path_error`, and turn the four `ToolError` raises in the upload tools into coded problems (R12, D7, D8). Verify: `tests/test_units.py` asserts the code and the unchanged message for each raise site it reaches without pandoc.
+- [x] 3.2 Rework `results.tool_errors` into notes.md#d7's `with tool_errors(tool) as call:` … `return finish(call, tool)`, with its mapping table. `internal_error` is logged by tool and exception class only. Wrap all five tools' whole bodies, and rewrite `test_conversion_error_hints` to the returned result (R12, R13, R14). Verify: a test makes a tool raise `OSError("/secret/<id>/x.md")` and sees `internal_error` with no path in the content, the structured content or the log; a `CancelledError` still propagates.
 
 ### 4. Logs
 
-- [ ] 4.1 Override `run_http_transport` with `uvicorn_config={"access_log": False}`, and drop the filename from the upload log line (R14, D11). Document that an external uvicorn serving `create_asgi_app()` must turn its access log off. Verify: a test captures the kwargs passed to `FastMCP.run` and finds the kit's `transport`, `host`, `port` and `log_level` plus `uvicorn_config={"access_log": False}`; a `caplog` test of an upload finds no filename and no `/upload/` token.
+- [x] 4.1 Override `run_http_transport` with `uvicorn_config={"access_log": False}`, and drop the filename from the upload log line (R14, D11). Document that an external uvicorn serving `create_asgi_app()` must turn its access log off. Verify: a test captures the kwargs passed to `FastMCP.run` and finds the kit's `transport`, `host`, `port` and `log_level` plus `uvicorn_config={"access_log": False}`; a `caplog` test of an upload finds no filename and no `/upload/` token.
 
 ### 5. Contract tests
 
-- [ ] 5.1 Add schema tests on the phase 01 helpers, for 3 transports × 2 modes. Fetch each tool's contract the way a client does: `tools/list` in eager mode, `search_tools` in dynamic mode. Check the two dicts are equal, then validate every success with `jsonschema` (R9, R10). Verify: every success in the parity and transport tests validates.
-- [ ] 5.2 Add error tests: trigger each code in notes.md#d8 that the transport can reach, call it directly and proxied in both modes, and check `isError`, `error.code` and equal envelopes. A FastMCP `Client.call_tool` still raises `ToolError` with today's message (R12). Verify: there is one test per code, `conversion_timeout` included (`runner.timeout_s = 0.01`), and `local_path_error` over stdio (an unreadable `input_path`).
-- [ ] 5.3 Make a tool's reply break its schema by monkeypatching its model dump. Check that the kit's `output_validation_failed` comes back in both modes, with the original payload in `details` (R9). Verify: the test passes in-image, and `caplog` holds no `url` or `/documents/` from that payload (R14).
-- [ ] 5.4 Add role tests:
+- [x] 5.1 Add schema tests on the phase 01 helpers, for 3 transports × 2 modes. Fetch each tool's contract the way a client does: `tools/list` in eager mode, `search_tools` in dynamic mode. Check the two dicts are equal, then validate every success with `jsonschema` (R9, R10). Verify: every success in the parity and transport tests validates.
+- [x] 5.2 Add error tests: trigger each code in notes.md#d8 that the transport can reach, call it directly and proxied in both modes, and check `isError`, `error.code` and equal envelopes. A FastMCP `Client.call_tool` still raises `ToolError` with today's message (R12). Verify: there is one test per code, `conversion_timeout` included (`runner.timeout_s = 0.01`), and `local_path_error` over stdio (an unreadable `input_path`).
+- [x] 5.3 Make a tool's reply break its schema by monkeypatching its model dump. Check that the kit's `output_validation_failed` comes back in both modes, with the original payload in `details` (R9). Verify: the test passes in-image, and `caplog` holds no `url` or `/documents/` from that payload (R14).
+- [x] 5.4 Add role tests:
   - generate DOCX and EPUB with pandoc in the test, and use an HTML string, then convert each to `gfm` and `json`;
   - convert markdown to PDF (`%PDF`), DOCX (`word/document.xml`) and PPTX (`ppt/slides/`);
   - check that the JSON has `pandoc-api-version` and that `mime_type` is `application/json`.
 
   These cover R16 and D10. Verify: the tests pass in-image; PDF is skipped only when xelatex is missing.
-- [ ] 5.5 Add the codes to phase 01's security regression tests, through `call()` in both modes, proxied in dynamic mode and direct in eager mode (R8, R12):
+- [x] 5.5 Add the codes to phase 01's security regression tests, through `call()` in both modes, proxied in dynamic mode and direct in eager mode (R8, R12):
   - the sandbox still succeeds, leaves an `/etc/hostname` image out and lists a warning;
   - TeX confinement gives `conversion_failed` with `details.hint`;
   - a path-like asset name gives `invalid_arguments`;

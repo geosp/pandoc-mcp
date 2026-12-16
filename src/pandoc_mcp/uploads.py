@@ -18,6 +18,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .errors import LimitExceeded
+
 GRANT_RETENTION_S = 24 * 3600
 
 
@@ -49,7 +51,8 @@ class UploadLinks:
     def create(self, max_files: int) -> tuple[str, Grant]:
         self._purge()
         if len(self._by_token) >= self.max_links:
-            raise ValueError("Too many open upload links; wait for some to expire")
+            raise LimitExceeded("Too many open upload links; wait for some to expire",
+                                limit=self.max_links)
         token = secrets.token_urlsafe(32)
         grant = Grant(uuid.uuid4().hex, self.clock() + self.ttl_s, max_files)
         self._by_token[_hash(token)] = grant

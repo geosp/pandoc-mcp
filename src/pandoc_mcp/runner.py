@@ -15,6 +15,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .errors import UnsupportedFormat
+
 logger = logging.getLogger(__name__)
 
 # Output format -> file extension. Formats not listed get ".<format>".
@@ -132,11 +134,11 @@ class PandocRunner:
         if self.info is None:
             return
         if base_format(input_format) not in self.info.input_formats:
-            raise ValueError(f"Pandoc cannot read '{input_format}'. Input formats: "
-                             f"{', '.join(sorted(self.info.input_formats))}")
+            raise UnsupportedFormat(f"Pandoc cannot read '{input_format}'. Input formats: "
+                                    f"{', '.join(sorted(self.info.input_formats))}")
         if base_format(output_format) not in self.info.output_formats:
-            raise ValueError(f"Pandoc cannot write '{output_format}'. Output formats: "
-                             f"{', '.join(sorted(self.info.output_formats))}")
+            raise UnsupportedFormat(f"Pandoc cannot write '{output_format}'. Output formats: "
+                                    f"{', '.join(sorted(self.info.output_formats))}")
 
     async def run(self, args: list[str], cwd: Path, stdin: bytes | None = None,
                   env: dict[str, str] | None = None) -> RunResult:

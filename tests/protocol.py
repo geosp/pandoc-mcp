@@ -68,6 +68,20 @@ async def call(client: Client, mode: str, name: str, args: dict) -> CallToolResu
     return await client.call_tool_mcp(name, args)
 
 
+async def contracts(client: Client, mode: str) -> dict[str, dict]:
+    """Each pandoc tool's outputSchema, fetched the way a client in `mode` does: from
+    tools/list in eager mode, from an exact-name search_tools in dynamic mode"""
+    if mode == "eager":
+        return {t.name: t.output_schema for t in await client.list_tools()
+                if t.name in PANDOC_TOOLS}
+    found = {}
+    for name in sorted(PANDOC_TOOLS):
+        result = await client.call_tool_mcp("search_tools", {"query": name})
+        entry = next(e for e in result.structured_content["result"] if e["name"] == name)
+        found[name] = entry["outputSchema"]
+    return found
+
+
 class ModeClient:
     """A fastmcp Client whose call_tool goes the way a client in `mode` calls: through
     call_tool in dynamic mode, directly in eager mode. It uses fastmcp's own Client.call_tool,

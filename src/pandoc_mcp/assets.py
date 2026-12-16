@@ -18,6 +18,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .errors import AssetNotFound, InvalidArguments
+
 KINDS = ("filters", "defaults", "reference-docs", "templates")
 
 
@@ -36,15 +38,17 @@ class AssetLibrary:
     def resolve(self, kind: str, name: str) -> Asset:
         """Find an asset by name, with or without its file extension"""
         if kind not in KINDS:
-            raise ValueError(f"Unknown asset kind: {kind}")
+            raise InvalidArguments(f"Unknown asset kind: {kind}")
         if not name or "/" in name or "\\" in name or name.startswith("."):
-            raise ValueError(f"Invalid {kind} name '{name}': give a name from list_assets, "
+            raise InvalidArguments(f"Invalid {kind} name '{name}': give a name from list_assets, "
                              "not a path")
         for asset in self.of_kind(kind):
             if name in (asset.name, asset.path.stem):
                 return asset
-        available = ", ".join(a.name for a in self.of_kind(kind)) or "none installed"
-        raise ValueError(f"No {kind} asset named '{name}' (available: {available})")
+        names = [a.name for a in self.of_kind(kind)]
+        available = ", ".join(names) or "none installed"
+        raise AssetNotFound(f"No {kind} asset named '{name}' (available: {available})",
+                            kind=kind, available=names)
 
     def of_kind(self, kind: str) -> list[Asset]:
         folder = self.directory / kind
