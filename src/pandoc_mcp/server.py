@@ -7,15 +7,20 @@ Run it with:
 """
 
 import logging
+from importlib.metadata import version
 
 from fastmcp.server.auth import TokenVerifier
-from mcp_service_kit import BaseMCPServer, BaseServerConfig, create_main_with_modes
+from mcp_service_kit import BaseMCPServer, BaseServerConfig, create_main_with_modes, discovery
 
 from .auth import BearerTokenVerifier
 from .config import AppConfig
 from .service import PandocMCPService
 
 logger = logging.getLogger(__name__)
+
+# FastMCP logs every call's arguments at DEBUG from this logger, so a download URL passed as
+# `document` or in `resources` would reach the log (R14). Pinned at INFO: the rest of DEBUG stays.
+logging.getLogger("fastmcp.server.mixins.mcp_operations").setLevel(logging.INFO)
 
 INSTRUCTIONS = """\
 This server converts documents between formats with Pandoc (markdown, html, docx, pdf, odt,
@@ -49,6 +54,22 @@ epub, pptx, latex, rst, typst, asciidoc, ipynb and more).
   ids for document or resources. Links are upload-only, expire in minutes and accept a
   limited number of files; never ask the user for the server's token.
 - get_document fetches any stored document again.
+- Download URLs work without the server's token: treat them as shared secrets and give them
+  only to the user who asked for the file.
+"""
+
+# Appended, in dynamic discovery mode, to the kit's own initialize-time text (which names
+# get_instructions, search_tools and call_tool): the workflow and the safety rules a client must
+# not miss even if it never calls get_instructions.
+BOOTSTRAP_RULES = """\
+Workflow: convert_document stores every result and returns its id and download URL; pass
+inline=false when you only need the URL. For files you cannot pass inline, call
+create_upload_link, give the link to the user (or run its curl command), then call check_upload
+to get the uploaded document ids. search_tools with a tool's exact name finds that tool.
+
+Rules: pass the names list_assets shows for filters, defaults, reference documents and templates,
+never paths. Never ask the user for the server's token; give them an upload link instead.
+Download URLs work without the token: treat them as shared secrets.
 """
 
 
@@ -67,11 +88,33 @@ class PandocMCPServer(BaseMCPServer):
 
     @property
     def service_version(self) -> str:
-        return "0.1.0"
+        """The installed package's version, sent to clients as serverInfo.version (R18)"""
+        return version("pandoc-mcp")
 
     @property
     def instructions(self) -> str:
         return INSTRUCTIONS
+
+    def bootstrap_instructions(self) -> str:
+        """The dynamic-mode initialize text: the kit's discovery steps, then the workflow and
+        safety rules, which stay visible to clients that never call get_instructions (R4)"""
+        kit_text = discovery.bootstrap_instructions(
+            self.service_description, has_detailed=bool(self.instructions))
+        return f"{kit_text}\n\n{BOOTSTRAP_RULES}"
+
+    def run_http_transport(self) -> None:
+        """The kit's HTTP run with uvicorn's access log off: its request lines would hold
+        upload tokens and document ids with filenames, the capability URLs (R14, D11)"""
+        assert self._mcp_app is not None
+        logger.info(f"Starting {self.service_title} with HTTP transport")
+        logger.info(f"MCP endpoint: {self.http_endpoint_url()}")
+        self._mcp_app.run(
+            transport="http",
+            host=self.config.host,
+            port=self.config.port,
+            log_level=logging.getLevelName(logging.getLogger().getEffectiveLevel()).lower(),
+            uvicorn_config={"access_log": False},
+        )
 
     def create_auth_provider(self) -> TokenVerifier | None:
         token = self.pandoc_config.token

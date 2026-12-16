@@ -4,13 +4,16 @@ An MCP server that converts documents between formats with [Pandoc](https://pand
 markdown, HTML, DOCX, PDF (XeLaTeX), ODT, EPUB, PPTX, LaTeX, reStructuredText, Typst, AsciiDoc,
 Jupyter notebooks and everything else your pandoc reads or writes.
 
-It is built on [mcp-service-kit](https://github.com/geosp/mcp-service-kit) and runs over stdio
-(local) or HTTP with a bearer token (Docker). It is a reimplementation of
+It is built on [mcp-service-kit](https://github.com/geosp/mcp-service-kit) v0.4.0 and runs over
+stdio (local) or HTTP with a bearer token (Docker). It is a reimplementation of
 [mcp-pandoc](https://github.com/lucasgaldinos/mcp-server-mcp-pandoc) with a few design changes:
 see [Differences from mcp-pandoc](#differences-from-mcp-pandoc).
 
 For how it is built (layers, conversion flow, storage, security model), see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Programs that call the tools without an LLM should
+read [docs/tool-contracts.md](docs/tool-contracts.md): the typed replies, the error codes, and
+migrating to 0.2.0. [examples/contract_client.py](examples/contract_client.py) drives every
+workflow that way.
 
 ## Tools
 
@@ -30,6 +33,26 @@ Each result is stored on the server and returned with an **id** and a **download
 - `inline: false` returns only the id and URL, which keeps large files out of the model's context.
 
 The id can be passed as `document` to chain conversions, e.g. DOCX → markdown, edit, markdown → DOCX, without resending the bytes.
+
+### Tool discovery
+
+The server advertises its tools in one of two modes, set with `MCP_TOOL_DISCOVERY` or
+`--tool-discovery`:
+
+- **`dynamic` (the default):** `tools/list` shows only `search_tools`, `call_tool` and
+  `get_instructions`. A client finds a tool with `search_tools` (a tool's exact name always
+  ranks first), reads its schema from the result, and runs it with
+  `call_tool {"name": ..., "arguments": {...}}`. A direct `tools/call` of a tool's name also
+  works. The initialize instructions are a short summary of the workflow and the safety rules;
+  `get_instructions` returns the full text. `MCP_TOOL_SEARCH_MAX_RESULTS` (default 5) caps the
+  tools one search returns.
+- **`eager`:** `tools/list` shows the five tools above and the initialize instructions are the
+  full text, as before kit 0.3.0 made dynamic the default. Use it for clients that only read
+  `tools/list`.
+
+A result is the same either way: a call through `call_tool` returns what a direct call returns,
+successes and the tools' own errors alike. Only FastMCP's protocol errors (an unknown tool name,
+arguments that don't match the schema) are worded differently on the two paths.
 
 ### Uploads and images
 
@@ -107,6 +130,11 @@ claude mcp add --transport http pandoc http://localhost:8301/mcp \
   --header "Authorization: Bearer $PANDOC_MCP_TOKEN"
 ```
 
+Over HTTP, authentication fails closed: the server refuses to start without
+`PANDOC_MCP_TOKEN`, and every `/mcp` request, the discovery tools included, needs the bearer
+token. `--no-auth` (`MCP_AUTH_ENABLED=false`) serves without one, and logs a warning that anyone
+who can reach the port can call every tool. stdio needs no token.
+
 The server also provides these routes:
 
 - `GET /documents/<id>/<filename>`: download a stored document. The id is a random uuid4.
@@ -139,6 +167,8 @@ If a text asset's first line is a comment (`#`, `--` or `%`), that line becomes 
 | Variable | Default | |
 | --- | --- | --- |
 | `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PORT`, `MCP_AUTH_ENABLED` | stdio, 0.0.0.0, 3000 (8301 in Docker), true | from mcp-service-kit; CLI flags `--mode --host --port --no-auth` |
+| `MCP_TOOL_DISCOVERY` | `dynamic` | `dynamic` or `eager` ([Tool discovery](#tool-discovery)); CLI flag `--tool-discovery` |
+| `MCP_TOOL_SEARCH_MAX_RESULTS` | 5 | Most tools one `search_tools` call returns (1–20); CLI flag `--tool-search-max-results` |
 | `PANDOC_MCP_TOKEN` | | Bearer token; required for HTTP unless `--no-auth` |
 | `PANDOC_MCP_PUBLIC_BASE_URL` | `http://localhost:8301` | Base of download URLs |
 | `PANDOC_MCP_OUTPUT_DIR` | `data/documents` | Document store |
@@ -184,6 +214,10 @@ These protections apply over HTTP:
   inside the container, with mermaid's default `strict` security level (no scripts or click
   handlers). Chromium's own sandbox is off, because it needs privileges the container does not
   have. Set `PANDOC_MCP_MERMAID=false` if that is not acceptable.
+- **Capability URLs stay out of the logs.** Download and upload URLs carry their credential in
+  the path, so the server turns uvicorn's access log off and never logs a document id with its
+  filename. If you serve `create_asgi_app()` under your own uvicorn or gunicorn, turn its access
+  log off too (`--no-access-log`).
 - **Filters are trusted code.** They are whatever the administrator installed, so only install
   filters you trust.
 
@@ -211,11 +245,18 @@ These protections apply over HTTP:
 uv sync
 uv run pytest     # tests needing pandoc / xelatex are skipped when those are missing
 uv run ruff check
+uv run scripts/gen_contract_docs.py   # after changing a reply model or an error code
 ```
 
-To run the whole suite, PDF included, inside the image:
+To run the whole suite, PDF included, inside the image, once per discovery mode
+(`--tool-discovery`, default `dynamic`). The protocol tests pin their own mode and run only in
+the `dynamic` pass. Rebuild first after changing `pyproject.toml` or `uv.lock`. Tests use their
+own `pandoc-mcp:test` tag, so they never replace the `pandoc-mcp:latest` image compose deploys:
 
 ```bash
-docker build -t pandoc-mcp . && docker run --rm --user 0 -v $PWD/tests:/app/tests:ro \
-  pandoc-mcp sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider'
+docker build -t pandoc-mcp:test . && docker run --rm --user 0 \
+  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/examples:/app/examples:ro \
+  -v $PWD/scripts:/app/scripts:ro -v $PWD/docs:/app/docs:ro pandoc-mcp:test \
+  sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery dynamic \
+         && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery eager'
 ```

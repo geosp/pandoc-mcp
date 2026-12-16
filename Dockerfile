@@ -47,5 +47,5 @@ ENV PATH=/app/.venv/bin:$PATH \
     PANDOC_MCP_PUPPETEER_CONFIG=/etc/puppeteer.json
 
 EXPOSE 8301
-# --mode is required: the CLI default (stdio) overrides MCP_TRANSPORT
+# Explicit HTTP; without --mode the kit would read MCP_TRANSPORT (default stdio)
 CMD ["pandoc-mcp", "--mode", "http"]

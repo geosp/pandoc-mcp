@@ -3,7 +3,8 @@
 pandoc-mcp turns MCP tool calls into pandoc runs. It accepts a document (inline text, base64,
 or the id of a stored document), runs pandoc in a throwaway directory, stores the result, and
 returns it inline plus as a download link. This page explains how the pieces fit together. For
-setup and usage, see the [README](../README.md).
+setup and usage, see the [README](../README.md); for the tools' typed replies and error codes,
+see [tool-contracts.md](tool-contracts.md).
 
 ## The big picture
 
@@ -39,17 +40,21 @@ installed there.
 
 ## Code layers
 
-The server is built on [mcp-service-kit](https://github.com/geosp/mcp-service-kit), which
-provides the stdio/HTTP transports, the CLI (`--mode`, `--port`, `--no-auth`) and env-based
-config. Only the outer layer imports MCP.
+The server is built on [mcp-service-kit](https://github.com/geosp/mcp-service-kit) v0.4.0,
+which provides the stdio/HTTP transports, the CLI (`--mode`, `--port`, `--no-auth`,
+`--tool-discovery`), env-based config, tool discovery and output validation. In `dynamic`
+discovery (the default) the kit hides the tools behind `search_tools`, `call_tool` and
+`get_instructions`, and sends the short `bootstrap_instructions()` at initialize instead of the
+full instructions. In `eager` mode it lists every tool. Only the outer layer imports MCP.
 
 ```mermaid
 flowchart TB
     subgraph mcp_layer["MCP layer"]
-        server["server.py<br/>PandocMCPServer: instructions, auth, main()"]
+        server["server.py<br/>PandocMCPServer: instructions, bootstrap text, auth, main()"]
         service["service.py<br/>PandocMCPService: tool discovery, /upload/{token}, /documents"]
         tools["features/*/tool.py<br/>one tool per folder"]
-        results["results.py<br/>ToolError mapping, inline content"]
+        replies["replies.py<br/>reply models → outputSchema, structuredContent"]
+        results["results.py<br/>error mapping (tool_errors/finish), inline content"]
     end
 
     subgraph logic["Business logic (no MCP imports)"]
@@ -59,12 +64,15 @@ flowchart TB
         assets["assets.py<br/>AssetLibrary"]
         uploads["uploads.py<br/>UploadLinks"]
         lua["filters/*.lua<br/>mermaid, resources"]
+        errors["errors.py<br/>ToolProblem: coded failures"]
     end
 
     server --> service --> tools --> ps
-    tools --> results
+    tools --> replies & results
     ps --> runner & docs & assets & uploads
     runner -. "--lua-filter" .-> lua
+    ps & runner & assets & uploads -. raise .-> errors
+    results -. maps .-> errors
 ```
 
 | Module | Responsibility |
@@ -75,7 +83,9 @@ flowchart TB
 | `documents.py` | Id-based file store with metadata and retention purge |
 | `assets.py` | Resolves admin-installed assets **by name** |
 | `uploads.py` | Short-lived upload links: hashed tokens, file limits, `upload_id` grants |
-| `results.py` | Turns results and errors into MCP content |
+| `replies.py` | One pydantic model per tool reply: the advertised `outputSchema` (open to added keys) and the builder of `structuredContent` |
+| `errors.py` | `ToolProblem(ValueError)` subclasses, one per error code, and the code table the contract docs are generated from; no MCP imports |
+| `results.py` | Error mapping (`tool_errors`/`finish`): a caught failure becomes an error result with `{"error": {code, message, details}}`, an unexpected one `internal_error`; and inline content for documents |
 
 ## A conversion, step by step
 
@@ -200,8 +210,13 @@ its own sandbox, but inside the container, with mermaid's `strict` security leve
 ## Extending
 
 - **New tool:** add `features/<name>/tool.py` with `register_tool(mcp, pandoc: PandocService)`.
-  It is discovered automatically. Keep the logic in `PandocService` and wrap calls in
-  `tool_errors()`.
+  It is discovered automatically. Keep the logic in `PandocService`. Give the reply a model in
+  `replies.py`, declare `@mcp.tool(output_schema=output_schema(Model))`, build
+  `structuredContent` with `Model(...).structured()`, and run the whole body in
+  `with tool_errors("<name>") as call:` … `call.result = ToolResult(...)`, then
+  `return finish(call, "<name>")`. Raise a coded `ToolProblem` from `errors.py` for anything
+  the caller can fix; add a new code to `ERROR_CODES` (codes are only ever added), then run
+  `uv run scripts/gen_contract_docs.py`.
 - **New option for `convert_document`:** add the parameter in the tool and the matching pandoc
   flag in `PandocService.convert`. If the option can name a file, make it an asset kind, never a
   path.
@@ -211,10 +226,29 @@ its own sandbox, but inside the container, with mermaid's `strict` security leve
 ## Testing
 
 Tests go through a real `fastmcp.Client` against the in-process server. HTTP routes are tested
-via `httpx.ASGITransport`. Tests that need `pandoc`, `xelatex` or `mmdc` are skipped when those
-are missing. The full suite runs inside the image:
+via an ASGI transport (`httpx`, and `httpx2` for Streamable HTTP in the protocol tests). Tests
+that need `pandoc`, `xelatex` or `mmdc` are skipped when those are missing.
+
+- The `--tool-discovery` pytest option (default `dynamic`) sets the discovery mode of every
+  ordinary test server, so the suite runs once per mode. Tests call tools through
+  `tests/protocol.py`'s `open_client()` (or `call()` for the raw result): through `call_tool` in
+  dynamic mode, directly in eager mode.
+- `tests/test_protocol.py` pins its own mode and runs only in the `dynamic` pass. It covers both
+  modes over memory, Streamable HTTP (in-process, with the bearer token) and a stdio subprocess:
+  the listed tools, proxied-equals-direct results, exact-name search, authentication, the
+  upload flow and downloads.
+  It also checks that each tool's schema is the same in both modes, that every success validates
+  against it, and that each error code comes back with its envelope, direct and proxied.
+- `tests/test_contract_client.py` runs the no-LLM example client on every transport and mode;
+  `tests/test_contract_docs.py` fails when docs/tool-contracts.md's generated tables are stale.
+
+The full suite runs inside the image, in both modes, under a `pandoc-mcp:test` tag that never
+replaces the deployed `pandoc-mcp:latest`:
 
 ```bash
-docker run --rm --user 0 -v $PWD/tests:/app/tests:ro pandoc-mcp \
-  sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider'
+docker build -t pandoc-mcp:test . && docker run --rm --user 0 \
+  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/examples:/app/examples:ro \
+  -v $PWD/scripts:/app/scripts:ro -v $PWD/docs:/app/docs:ro pandoc-mcp:test \
+  sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery dynamic \
+         && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery eager'
 ```

@@ -15,6 +15,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .errors import UnsupportedFormat
+
 logger = logging.getLogger(__name__)
 
 # Output format -> file extension. Formats not listed get ".<format>".
@@ -79,7 +81,18 @@ def is_binary(fmt: str) -> bool:
     return base_format(fmt) in BINARY_FORMATS
 
 
-TEXT_EXTENSIONS = (set(EXTENSIONS.values()) | {"rst", "org", "txt", "textile"}) - {"zip"}
+# Extensions of stored files that are UTF-8 text: those of the text output formats (not epub,
+# whose formats are binary), plus common text inputs
+TEXT_EXTENSIONS = ({ext for fmt, ext in EXTENSIONS.items() if fmt not in BINARY_FORMATS}
+                   | {"rst", "org", "txt", "textile"}) - {"zip"}
+
+
+def is_text_document(extension: str, output_format: str | None) -> bool:
+    """Whether a stored document is UTF-8 text: by the format that wrote it, the rule
+    convert_document applies, or by its extension when pandoc didn't write it (an upload)"""
+    if output_format:
+        return not is_binary(output_format)
+    return extension in TEXT_EXTENSIONS
 
 
 def mime_type_for(extension: str) -> str:
@@ -89,6 +102,10 @@ def mime_type_for(extension: str) -> str:
 
 class ConversionError(Exception):
     """Pandoc ran but failed; the message is its error output"""
+
+
+class ConversionTimeout(TimeoutError):
+    """Pandoc ran past the server's timeout (unlike an OS-level ETIMEDOUT, also a TimeoutError)"""
 
 
 @dataclass(frozen=True)
@@ -132,16 +149,16 @@ class PandocRunner:
         if self.info is None:
             return
         if base_format(input_format) not in self.info.input_formats:
-            raise ValueError(f"Pandoc cannot read '{input_format}'. Input formats: "
-                             f"{', '.join(sorted(self.info.input_formats))}")
+            raise UnsupportedFormat(f"Pandoc cannot read '{input_format}'. Input formats: "
+                                    f"{', '.join(sorted(self.info.input_formats))}")
         if base_format(output_format) not in self.info.output_formats:
-            raise ValueError(f"Pandoc cannot write '{output_format}'. Output formats: "
-                             f"{', '.join(sorted(self.info.output_formats))}")
+            raise UnsupportedFormat(f"Pandoc cannot write '{output_format}'. Output formats: "
+                                    f"{', '.join(sorted(self.info.output_formats))}")
 
     async def run(self, args: list[str], cwd: Path, stdin: bytes | None = None,
                   env: dict[str, str] | None = None) -> RunResult:
-        """Run pandoc with args in cwd; raise ConversionError or TimeoutError on failure"""
-        logger.debug(f"Running pandoc {' '.join(args)}")
+        """Run pandoc with args in cwd; raise ConversionError or ConversionTimeout on failure"""
+        logger.debug(f"Running pandoc {' '.join(_loggable(args))}")
         process = await asyncio.create_subprocess_exec(
             self.pandoc_path, *args,
             cwd=cwd,
@@ -155,7 +172,7 @@ class PandocRunner:
         except TimeoutError:
             process.kill()
             await process.wait()
-            raise TimeoutError(f"Pandoc did not finish within {self.timeout_s:g} s") from None
+            raise ConversionTimeout(f"Pandoc did not finish within {self.timeout_s:g} s") from None
         except asyncio.CancelledError:
             process.kill()
             raise
@@ -164,3 +181,18 @@ class PandocRunner:
         if process.returncode != 0:
             raise ConversionError(errors or f"pandoc exited with status {process.returncode}")
         return RunResult(stdout, errors)
+
+
+def _loggable(args: list[str]) -> list[str]:
+    """pandoc's arguments without the output path: it ends in the stored filename, which with
+    the id logged next would make the document's download URL (R14)"""
+    shown, hide_next = [], False
+    for arg in args:
+        if hide_next:
+            shown.append("<output>")
+        elif arg.startswith("--output="):
+            shown.append("--output=<output>")
+        else:
+            shown.append(arg)
+        hide_next = arg in ("--output", "-o")
+    return shown
