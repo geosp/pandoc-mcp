@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: Typed tool contracts and v0.2.0 (#1)
-status: impl-reviewed
+status: done
 branch: feat/3-kit-upgrade-typed-contracts
 base: eed0d7d61d36f1f4f2cbe2bdee77237ab56c6934
 delivers: [R9, R10, R11, R12, R13, R14, R15, R16, R17, R18]
