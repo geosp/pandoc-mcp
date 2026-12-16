@@ -11,6 +11,7 @@ does. Protocol tests pin their mode themselves; they are marked `protocol` and r
 default `dynamic` pass.
 """
 
+import base64
 import contextlib
 import io
 import os
@@ -23,7 +24,6 @@ import httpx2
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport, StreamableHttpTransport
-from fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult
 from pydantic import SecretStr
 
@@ -31,12 +31,21 @@ from pandoc_mcp.server import PandocMCPServer
 from pandoc_mcp.service import PandocMCPService
 
 TRANSPORTS = ("memory", "http", "stdio")
+DISCOVERY_MODES = ("dynamic", "eager")
+PANDOC_TOOLS = {"convert_document", "get_document", "list_assets", "create_upload_link",
+                "check_upload"}
+DISCOVERY_TOOLS = {"search_tools", "call_tool", "get_instructions"}
 TOKEN = "secret"
 BASE_URL = "http://pandoc.test:8301"
 CLIENT_TIMEOUTS = {"timeout": 120, "init_timeout": 60}
 MARKDOWN = "# Title\n\nSome *emphasis* and a list:\n\n- one\n- two\n"
 
 protocol = pytest.mark.protocol
+
+
+def blob(result) -> bytes:
+    """The embedded file of a convert/get result"""
+    return base64.b64decode(result.content[1].resource.blob)
 
 
 def docx_text(data: bytes) -> str:
@@ -60,8 +69,9 @@ async def call(client: Client, mode: str, name: str, args: dict) -> CallToolResu
 
 
 class ModeClient:
-    """A fastmcp Client whose call_tool goes the way a client in `mode` calls (see call()).
-    Like Client.call_tool, it raises ToolError with the error text when a call fails."""
+    """A fastmcp Client whose call_tool goes the way a client in `mode` calls: through
+    call_tool in dynamic mode, directly in eager mode. It uses fastmcp's own Client.call_tool,
+    so a failed call raises fastmcp's ToolError."""
 
     def __init__(self, client: Client, mode: str):
         self.client, self.mode = client, mode
@@ -73,11 +83,10 @@ class ModeClient:
     async def __aexit__(self, *exc) -> None:
         await self.client.__aexit__(*exc)
 
-    async def call_tool(self, name: str, args: dict) -> CallToolResult:
-        result = await call(self.client, self.mode, name, args)
-        if result.is_error:
-            raise ToolError(result.content[0].text)
-        return result
+    async def call_tool(self, name: str, args: dict):
+        if self.mode == "dynamic":
+            return await self.client.call_tool("call_tool", {"name": name, "arguments": args})
+        return await self.client.call_tool(name, args)
 
 
 def open_client(server: PandocMCPServer, app: FastMCP | None = None) -> ModeClient:
@@ -93,27 +102,27 @@ class Connection:
     http: httpx2.AsyncClient | None  # plain HTTP to the same app, for upload and download routes
 
 
-def stdio_env(app_config) -> dict[str, str]:
+def stdio_env(app_config, extra: dict[str, str] | None = None) -> dict[str, str]:
     """The stdio server's environment: the parent's without MCP_* or PANDOC_MCP_*, plus the
-    test's dirs. The kit's main() also loads the repo's .env (load_dotenv never overrides a
-    variable that is set), so the token is set, empty, to keep a developer's token out."""
+    test's dirs and `extra`. The kit's main() calls load_dotenv(), which would find the repo's
+    .env from the kit's place in .venv, so dotenv loading is turned off."""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("MCP_", "PANDOC_MCP_"))}
-    env["PANDOC_MCP_TOKEN"] = ""
+    env["PYTHON_DOTENV_DISABLED"] = "1"
     env["PANDOC_MCP_OUTPUT_DIR"] = str(app_config.pandoc.output_dir)
     env["PANDOC_MCP_ASSETS_DIR"] = str(Path(app_config.pandoc.assets_dir).resolve())
     env["PANDOC_MCP_PUBLIC_BASE_URL"] = app_config.pandoc.public_base_url
     if "PANDOC_MCP_PUPPETEER_CONFIG" in os.environ:  # the image's Chromium settings for mmdc
         env["PANDOC_MCP_PUPPETEER_CONFIG"] = os.environ["PANDOC_MCP_PUPPETEER_CONFIG"]
-    return env
+    return {**env, **(extra or {})}
 
 
 @contextlib.asynccontextmanager
 async def connect(app_config, transport: str, mode: str | None, *, token: str | None = TOKEN,
-                  auth: bool = True):
+                  auth: bool = True, env: dict[str, str] | None = None):
     """A connected client on `transport` with discovery `mode` pinned. Over HTTP the server
     requires TOKEN unless `auth` is False; the client sends `token`. Over stdio, mode None
-    passes no --tool-discovery flag, so the server uses its default."""
+    passes no --tool-discovery flag, so the server uses its default or `env`'s setting."""
     if mode is not None:
         app_config.server.tool_discovery = mode
     async with contextlib.AsyncExitStack() as stack:
@@ -137,7 +146,7 @@ async def connect(app_config, transport: str, mode: str | None, *, token: str | 
             flags = ["--tool-discovery", mode] if mode is not None else []
             target = StdioTransport(
                 sys.executable, ["-m", "pandoc_mcp.server", "--mode", "stdio", *flags],
-                env=stdio_env(app_config), keep_alive=False)
+                env=stdio_env(app_config, env), keep_alive=False)
         else:
             raise ValueError(f"unknown transport {transport!r}")
         client = await stack.enter_async_context(Client(target, **CLIENT_TIMEOUTS))

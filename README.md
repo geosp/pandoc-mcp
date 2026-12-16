@@ -44,10 +44,12 @@ The server advertises its tools in one of two modes, set with `MCP_TOOL_DISCOVER
   `get_instructions` returns the full text. `MCP_TOOL_SEARCH_MAX_RESULTS` (default 5) caps the
   tools one search returns.
 - **`eager`:** `tools/list` shows the five tools above and the initialize instructions are the
-  full text, as before v0.4.0 of the kit. Use it for clients that only read `tools/list`.
+  full text, as before kit 0.3.0 made dynamic the default. Use it for clients that only read
+  `tools/list`.
 
-A result is the same either way: a call through `call_tool` returns exactly what a direct call
-returns.
+A result is the same either way: a call through `call_tool` returns what a direct call returns,
+successes and the tools' own errors alike. Only FastMCP's protocol errors (an unknown tool name,
+arguments that don't match the schema) are worded differently on the two paths.
 
 ### Uploads and images
 

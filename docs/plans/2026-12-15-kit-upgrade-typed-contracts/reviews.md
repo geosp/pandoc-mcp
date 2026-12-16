@@ -94,7 +94,7 @@ Run on branch `feat/3-kit-upgrade-typed-contracts` before the phase 01 commit (t
 Image versions: pandoc 3.12.1, mcp-service-kit 0.4.0, fastmcp 4.2.10.
 
 ## 2026-12-15 · impl-review · phase 01 · round 1 · changes-requested
-Diff base: `cbe8023` (phase `base:`) to `c28847f`, working tree clean. Reviewers: contract ✅ · failure ✅ · scope ✅ (reports kept outside the repo until the review ends, then copied to `reports/impl-p01-r1-*.md`).
+Diff base: `cbe8023` (phase `base:`) to `c28847f`, working tree clean. Reviewers: contract ✅ · failure ✅ · scope ✅ (reports in `reports/impl-p01-r1-*.md`, kept outside the repo until the review ended).
 
 | ID | Sev | Lens | Finding | Resolution |
 | --- | --- | --- | --- | --- |
@@ -122,3 +122,32 @@ Diff base: `cbe8023` (phase `base:`) to `c28847f`, working tree clean. Reviewers
 | I22 | Nit | scope | R8: `stdio_env` strips the image's `PANDOC_MCP_PUPPETEER_CONFIG` | fixed: `stdio_env` keeps `PANDOC_MCP_PUPPETEER_CONFIG` |
 
 After the round-1 fixes, same commands (`pandoc-mcp:test` tag): in-image dynamic 108 passed; eager 52 passed, 56 skipped (protocol tests); `ruff check` clean; `uv lock --check` passed. Fix pins: reverting I1 (direct calls) and I3 (`token is None`) made 3 tests fail; I8's test failed before its fix.
+
+## 2026-12-15 · impl-review · phase 01 · round 2 · passed
+Diff base: `cbe8023` to `0406296`, working tree clean. Reviewers: contract ✅ · failure ✅ · scope ✅ (the scope reviewer hit a usage limit and was resumed from its transcript). Closed findings I9, I15, I17–I19 passed in the briefs as already decided; none raised again.
+
+| ID | Sev | Lens | Finding | Resolution |
+| --- | --- | --- | --- | --- |
+| I4 | Nit | contract, failure, scope | Reopened: the stdio test child still loads every other `MCP_*`/`PANDOC_MCP_*` from the repo `.env` (`.env.example` now suggests `MCP_TOOL_DISCOVERY=eager`); the I4 fix pinned only the token | fixed: `stdio_env` sets `PYTHON_DOTENV_DISABLED=1` (python-dotenv's switch), so the child reads no `.env`; not observable in-image, which has no `.env` |
+| I23 | Nit | contract | R3: no automated test sets `MCP_TOOL_DISCOVERY=eager` in the environment and sees five tools | fixed: `test_protocol.py::test_eager_from_environment_only` (stdio, env only, five tools) |
+| I24 | Nit | contract, scope | R7: the stdio child always gets `PANDOC_MCP_TOKEN=""`, never truly unset | fixed: with dotenv off the stdio child runs with the token truly unset |
+| I25 | Nit | contract | R5: README says `call_tool` returns "exactly" what a direct call returns; FastMCP's own failures differ by path | fixed: README says FastMCP's own protocol errors are worded differently on the two paths |
+| I26 | Nit | contract | README says eager is "as before v0.4.0 of the kit"; dynamic became the default in kit 0.3.0 | fixed: README says dynamic became the default in kit 0.3.0 |
+| I27 | Nit | contract, scope | compose's `${MCP_TOOL_SEARCH_MAX_RESULTS:-5}` repeats the kit's default | accepted: compose can't pass a variable only when set without an extra file; README documents 5 as the kit default |
+| I28 | Nit | contract | Tasks 2.1, 2.2, 3.1: three tests overlap on tool names and instructions | accepted: each test comes from its own task and all compare with one constant |
+| I29 | Nit | contract | `blob()` helper still duplicated in `test_server.py` and `test_mermaid.py` | fixed: `blob()` lives in `tests/protocol.py` |
+| I30 | Nit | contract | Shared test constants split between `conftest.py` and `tests/protocol.py` | fixed: `DISCOVERY_MODES`, `PANDOC_TOOLS`, `DISCOVERY_TOOLS` moved to `tests/protocol.py` |
+| I31 | Nit | contract | R4: `BOOTSTRAP_RULES` restates rules from `INSTRUCTIONS`; only the phrase test links them | accepted: R4 requires the restatement; `test_bootstrap_instructions` checks each phrase |
+| I32 | Nit | contract | R7: pre-existing `test_http_requires_token` overlaps the new 401 test | accepted: the old test also checks that the removed `/upload` route is 404 |
+| I33 | Nit | failure | Task 1.2's Verify text still says `docker build -t pandoc-mcp .` | accepted: task 1.2 is done and its text records what ran then |
+| I34 | Nit | failure | The in-image command runs the eager pass only if the dynamic pass passes | accepted: fail-fast; a failed dynamic pass is rerun after its fix |
+| I35 | Nit | failure | `ModeClient` assumes an error result's first block is text | accepted: moot after I37, which uses fastmcp's own `Client.call_tool` |
+| I36 | Nit | failure | notes.md#in-image-test-command has a garbled sentence | fixed: notes.md#in-image-test-command reworded |
+| I37 | Nit | scope | R8: `ModeClient` raises `ToolError` itself, so FastMCP's own `Client.call_tool` error raising is no longer exercised | fixed: `ModeClient.call_tool` uses fastmcp's `Client.call_tool` (`call_tool` proxy in dynamic, direct in eager) |
+| I38 | Nit | scope | R8: the transport comparison mixes transport with server config (sandbox on over HTTP only); HTTP sandbox wiring isn't checked end to end | fixed: `test_conversions_match_in_memory` compares HTTP with a memory client on the same server; `test_http_server_runs_pandoc_sandboxed` |
+| I39 | Nit | scope | R6: `MCP_TOOL_SEARCH_MAX_RESULTS` from env or CLI isn't shown to reach the server | accepted: the env and CLI mapping is the kit's (D3) |
+| I40 | Nit | scope | R7: `--no-auth` tested through config, not the CLI flag or `MCP_AUTH_ENABLED=false` | accepted: the CLI mapping is the kit's (D3) |
+| I41 | Nit | scope | R7: 401 checked for POST only, not GET or DELETE on `/mcp` | fixed: `test_http_rejects_missing_and_wrong_tokens` also sends GET and DELETE |
+| I42 | Nit | scope | D3/R4: `bootstrap_instructions()` passes `has_detailed=True` instead of `bool(self.instructions)` | fixed: `has_detailed=bool(self.instructions)`; `test_server.py::test_bootstrap_without_detailed_instructions_omits_get_instructions` (failed before the fix) |
+
+After the round-2 fixes: a docx parity case failed once in about 60 runs because the zip's byte count changes when two calls fall in different seconds; `normalized()` now replaces the docx byte count, and 30 looped runs of the docx tests passed. Final runs (README command, `pandoc-mcp:test`): dynamic 112 passed; eager 53 passed, 59 skipped (protocol tests); `ruff check` clean; `uv lock --check` passed; local `uv run pytest` 15 passed, 97 skipped (no pandoc on the host).

@@ -13,14 +13,20 @@ from mcp_service_kit import discovery
 
 from pandoc_mcp.server import INSTRUCTIONS
 
-from .conftest import DISCOVERY_TOOLS, PANDOC_TOOLS, requires_pandoc, requires_xelatex
-from .protocol import BASE_URL, MARKDOWN, TOKEN, docx_text, make_server, open_client
+from .conftest import requires_pandoc, requires_xelatex
+from .protocol import (
+    BASE_URL,
+    DISCOVERY_TOOLS,
+    MARKDOWN,
+    PANDOC_TOOLS,
+    TOKEN,
+    blob,
+    docx_text,
+    make_server,
+    open_client,
+)
 
 pytestmark = requires_pandoc
-
-def blob(result) -> bytes:
-    return base64.b64decode(result.content[1].resource.blob)
-
 
 async def test_tools_and_instructions(server, tool_discovery):
     async with Client(server.create_mcp_app()) as client:
@@ -68,6 +74,12 @@ async def test_calls_take_the_modes_path(server, tool_discovery):
     async with open_client(server, app) as client:
         await client.call_tool("list_assets", {})
     assert seen[0] == ("call_tool" if tool_discovery == "dynamic" else "list_assets")
+
+
+def test_bootstrap_without_detailed_instructions_omits_get_instructions(server, monkeypatch):
+    """The bootstrap text names get_instructions only when there are instructions (D3)"""
+    monkeypatch.setattr(type(server), "instructions", property(lambda self: ""))
+    assert "get_instructions" not in server.bootstrap_instructions()
 
 
 async def test_markdown_to_html_inline(server):

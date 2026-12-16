@@ -338,7 +338,7 @@ R1–R8 and [02](phases/02-typed-contracts.md) delivers R9–R18.
 
 | Phase | Title | Status | Tasks |
 | --- | --- | --- | --- |
-| 01 | Kit v0.4.0 upgrade and progressive discovery (#2) | in-progress | 12/13 |
+| 01 | Kit v0.4.0 upgrade and progressive discovery (#2) | impl-reviewed | 13/13 |
 | 02 | Typed tool contracts and v0.2.0 (#1) | approved | 0/18 |
 
 ## Decision log

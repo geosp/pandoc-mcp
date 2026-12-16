@@ -1,4 +1,3 @@
-import base64
 import io
 import re
 import zipfile
@@ -6,7 +5,7 @@ import zipfile
 import pytest
 
 from .conftest import requires_mermaid, requires_pandoc, requires_xelatex
-from .protocol import open_client
+from .protocol import blob, open_client
 
 pytestmark = [requires_pandoc, requires_mermaid]
 
@@ -27,10 +26,6 @@ sequenceDiagram
 async def convert(server, **args):
     async with open_client(server) as client:
         return await client.call_tool("convert_document", args)
-
-
-def blob(result) -> bytes:
-    return base64.b64decode(result.content[1].resource.blob)
 
 
 @pytest.mark.parametrize("sandbox", [False, True])

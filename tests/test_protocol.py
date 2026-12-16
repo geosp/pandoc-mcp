@@ -5,19 +5,25 @@ Each test pins its mode; see tests/protocol.py.
 """
 
 import base64
+import io
 import json
 import logging
 import re
+import zipfile
 
 import pytest
+from fastmcp import Client
 from mcp_service_kit import BaseServerConfig
 
 from pandoc_mcp.server import INSTRUCTIONS
 
-from .conftest import DISCOVERY_MODES, DISCOVERY_TOOLS, PANDOC_TOOLS, requires_pandoc
+from .conftest import requires_pandoc
 from .protocol import (
     BASE_URL,
+    DISCOVERY_MODES,
+    DISCOVERY_TOOLS,
     MARKDOWN,
+    PANDOC_TOOLS,
     TRANSPORTS,
     call,
     connect,
@@ -62,6 +68,14 @@ async def test_stdio_without_flag_uses_dynamic(app_config):
     assert names == DISCOVERY_TOOLS
 
 
+@requires_pandoc
+async def test_eager_from_environment_only(app_config):
+    """MCP_TOOL_DISCOVERY=eager with no CLI flag reaches the server (Rollout step 3)"""
+    async with connect(app_config, "stdio", None, env={"MCP_TOOL_DISCOVERY": "eager"}) as conn:
+        names = {t.name for t in await conn.client.list_tools()}
+    assert names == PANDOC_TOOLS
+
+
 # ------------------------------------------------------------------ R5 · proxied equals direct
 
 DOC_ID = re.compile(r"\b[0-9a-f]{32}\b")
@@ -70,13 +84,17 @@ BYTE_COUNT = re.compile(r"\(\d+ bytes\)")
 
 
 def normalized(result) -> dict:
-    """The result with per-call values replaced: ids, upload tokens, and the docx blob by its
-    word/document.xml (the zip carries creation times)"""
+    """The result with per-call values replaced: ids, upload tokens, and a docx by its
+    word/document.xml. The zip carries creation times, so its byte count can differ between
+    two calls a second apart; the count is replaced too."""
     dumped = result.model_dump(mode="json", by_alias=True, exclude_none=True)
     for block in dumped["content"]:
         resource = block.get("resource", {})
         if "blob" in resource:
             resource["blob"] = docx_text(base64.b64decode(resource["blob"]))
+            dumped["structuredContent"]["size"] = "<size>"
+            summary = dumped["content"][0]
+            summary["text"] = BYTE_COUNT.sub("(<size> bytes)", summary["text"])
     text = UPLOAD_TOKEN.sub("/upload/<token>", DOC_ID.sub("<id>", json.dumps(dumped)))
     return {key: value for key, value in json.loads(text).items()
             if key in ("content", "structuredContent", "isError")}
@@ -182,6 +200,10 @@ async def test_http_rejects_missing_and_wrong_tokens(app_config, mode):
                 response = await conn.http.post("/mcp", json=body,
                                                 headers={**MCP_HEADERS, **headers})
                 assert response.status_code == 401, (headers, body["method"])
+            for method in ("GET", "DELETE"):  # the SSE stream and session close
+                response = await conn.http.request(method, "/mcp",
+                                                   headers={**MCP_HEADERS, **headers})
+                assert response.status_code == 401, (headers, method)
         # the client connected with the right token works
         assert await conn.client.list_tools()
         if mode == "dynamic":
@@ -209,31 +231,47 @@ async def test_stdio_needs_no_token(app_config, mode):
 
 # ------------------------------------------------------------------ R8 · both transports
 
-async def conversions(app_config, transport, mode):
-    async with connect(app_config, transport, mode) as conn:
-        html = await call(conn.client, mode, "convert_document", {
-            "contents": MARKDOWN, "output_format": "html", "standalone": False})
-        docx = await call(conn.client, mode, "convert_document", {
-            "contents": MARKDOWN, "output_format": "docx"})
-    # the docx zip's byte count varies with its creation times and pandoc's --sandbox (on over
-    # HTTP); its content is compared through word/document.xml
-    docx = normalized(docx)
-    docx["structuredContent"]["size"] = "<size>"
-    docx["content"][0]["text"] = BYTE_COUNT.sub("(<size> bytes)", docx["content"][0]["text"])
-    return normalized(html), docx
+async def conversions(client, mode):
+    html = await call(client, mode, "convert_document", {
+        "contents": MARKDOWN, "output_format": "html", "standalone": False})
+    docx = await call(client, mode, "convert_document", {
+        "contents": MARKDOWN, "output_format": "docx"})
+    return normalized(html), normalized(docx)
 
 
 @requires_pandoc
 @pytest.mark.parametrize("mode", DISCOVERY_MODES)
 @pytest.mark.parametrize("transport", ["http", "stdio"])
 async def test_conversions_match_in_memory(app_config, transport, mode):
-    """A text and a binary conversion give the in-memory result on each transport"""
-    html, docx = await conversions(app_config, transport, mode)
-    assert (html, docx) == await conversions(app_config, "memory", mode)
+    """A text and a binary conversion give the in-memory result on each transport. The
+    in-memory client runs on a server with the same config: the HTTP server's own app over
+    HTTP; a stdio-config server for stdio, whose subprocess has that config."""
+    async with connect(app_config, transport, mode) as conn:
+        html, docx = await conversions(conn.client, mode)
+        if conn.server is not None:
+            async with Client(conn.server._mcp_app) as memory:
+                expected = await conversions(memory, mode)
+    if transport == "stdio":
+        async with connect(app_config, "memory", mode) as memory:
+            expected = await conversions(memory.client, mode)
+    assert (html, docx) == expected
     assert html["isError"] is False and docx["isError"] is False
     assert "<em>emphasis</em>" in html["content"][1]["text"]
     assert "emphasis" in docx["content"][1]["resource"]["blob"]  # word/document.xml
     assert docx["content"][1]["resource"]["mimeType"].endswith("wordprocessingml.document")
+
+
+@requires_pandoc
+@pytest.mark.parametrize("mode", DISCOVERY_MODES)
+async def test_http_server_runs_pandoc_sandboxed(app_config, mode):
+    """Over HTTP a referenced server file is not embedded: the sandbox is on end to end"""
+    async with connect(app_config, "http", mode) as conn:
+        result = await call(conn.client, mode, "convert_document", {
+            "contents": "![x](/etc/hostname)\n", "output_format": "docx"})
+    assert result.is_error is False
+    assert any("hostname" in w for w in result.structured_content["warnings"])
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(result.content[1].resource.blob))) as z:
+        assert not any(n.startswith("word/media/") for n in z.namelist())
 
 
 @requires_pandoc

@@ -92,7 +92,8 @@ class PandocMCPServer(BaseMCPServer):
     def bootstrap_instructions(self) -> str:
         """The dynamic-mode initialize text: the kit's discovery steps, then the workflow and
         safety rules, which stay visible to clients that never call get_instructions (R4)"""
-        kit_text = discovery.bootstrap_instructions(self.service_description, has_detailed=True)
+        kit_text = discovery.bootstrap_instructions(
+            self.service_description, has_detailed=bool(self.instructions))
         return f"{kit_text}\n\n{BOOTSTRAP_RULES}"
 
     def create_auth_provider(self) -> TokenVerifier | None:

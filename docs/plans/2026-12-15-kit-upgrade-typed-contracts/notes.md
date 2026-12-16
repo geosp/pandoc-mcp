@@ -135,8 +135,9 @@ command runs everything. Mount only folders that exist: Docker creates a missing
 empty root-owned folder in the repo. So phase 01 mounts `src`, `tests` and `docs`, and phase 02
 adds `examples` (task 6.1) and `scripts` (task 6.2) when it creates them. The image is tagged
 `pandoc-mcp:test`, never `latest`, so a test run on a deploy host can't replace the image compose
-deploys or the one Rollout step 2 tags for rollback (impl-review I2). The final form: Rebuild the image first after any change to
-`pyproject.toml` or `uv.lock`: the version metadata and the dependencies come from the build.
+deploys or the one Rollout step 2 tags for rollback (impl-review I2). Rebuild the image after any
+change to `pyproject.toml` or `uv.lock`: the version metadata and the dependencies come from the
+build. The final form, after phase 02:
 
 ```bash
 docker build -t pandoc-mcp:test . && docker run --rm --user 0 \

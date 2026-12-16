@@ -5,7 +5,7 @@ import pytest
 
 from pandoc_mcp.config import AppConfig, PandocConfig
 
-from .protocol import BASE_URL, make_server
+from .protocol import BASE_URL, DISCOVERY_MODES, make_server
 
 ASSETS_DIR = Path(__file__).parent.parent / "assets"
 
@@ -13,10 +13,6 @@ requires_pandoc = pytest.mark.skipif(shutil.which("pandoc") is None, reason="pan
 requires_xelatex = pytest.mark.skipif(shutil.which("xelatex") is None, reason="xelatex not on PATH")
 requires_mermaid = pytest.mark.skipif(shutil.which("mmdc") is None, reason="mmdc not on PATH")
 
-DISCOVERY_MODES = ("dynamic", "eager")
-PANDOC_TOOLS = {"convert_document", "get_document", "list_assets", "create_upload_link",
-                "check_upload"}
-DISCOVERY_TOOLS = {"search_tools", "call_tool", "get_instructions"}
 
 
 def pytest_addoption(parser):

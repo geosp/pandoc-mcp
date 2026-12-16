@@ -1,12 +1,12 @@
 ---
 phase: 1
 title: Kit v0.4.0 upgrade and progressive discovery (#2)
-status: in-progress
+status: impl-reviewed
 branch: feat/3-kit-upgrade-typed-contracts
 base: cbe802375626caeb2c882903a8a2d21b9f5f0b7c
 delivers: [R1, R2, R3, R4, R5, R6, R7, R8]
 design_review: { status: passed, rounds: 2, last: 2026-12-15 }
-impl_review: { status: changes-requested, rounds: 1, last: 2026-12-15 }
+impl_review: { status: passed, rounds: 2, last: 2026-12-15 }
 approved: 2026-12-15
 ---
 
@@ -77,4 +77,4 @@ phase must pass its impl-review before phase 02 starts (D1).
   - `uv lock --check`.
 
   Verify: all pass, and the counts are recorded.
-- [ ] 5.2 Commit phase 01 on the branch. Then run `/impl-review` for phase 01 and settle every Blocker and Major before phase 02 starts (D1). Verify: `reviews.md` records phase 01 impl-review as passed.
+- [x] 5.2 Commit phase 01 on the branch. Then run `/impl-review` for phase 01 and settle every Blocker and Major before phase 02 starts (D1). Verify: `reviews.md` records phase 01 impl-review as passed.
