@@ -7,6 +7,7 @@ Run it with:
 """
 
 import logging
+from importlib.metadata import version
 
 from fastmcp.server.auth import TokenVerifier
 from mcp_service_kit import BaseMCPServer, BaseServerConfig, create_main_with_modes, discovery
@@ -83,7 +84,8 @@ class PandocMCPServer(BaseMCPServer):
 
     @property
     def service_version(self) -> str:
-        return "0.1.0"
+        """The installed package's version, sent to clients as serverInfo.version (R18)"""
+        return version("pandoc-mcp")
 
     @property
     def instructions(self) -> str:

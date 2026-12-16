@@ -10,7 +10,10 @@ stdio (local) or HTTP with a bearer token (Docker). It is a reimplementation of
 see [Differences from mcp-pandoc](#differences-from-mcp-pandoc).
 
 For how it is built (layers, conversion flow, storage, security model), see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Programs that call the tools without an LLM should
+read [docs/tool-contracts.md](docs/tool-contracts.md): the typed replies, the error codes, and
+migrating to 0.2.0. [examples/contract_client.py](examples/contract_client.py) drives every
+workflow that way.
 
 ## Tools
 
@@ -242,6 +245,7 @@ These protections apply over HTTP:
 uv sync
 uv run pytest     # tests needing pandoc / xelatex are skipped when those are missing
 uv run ruff check
+uv run scripts/gen_contract_docs.py   # after changing a reply model or an error code
 ```
 
 To run the whole suite, PDF included, inside the image, once per discovery mode
@@ -251,7 +255,8 @@ own `pandoc-mcp:test` tag, so they never replace the `pandoc-mcp:latest` image c
 
 ```bash
 docker build -t pandoc-mcp:test . && docker run --rm --user 0 \
-  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/docs:/app/docs:ro pandoc-mcp:test \
+  -v $PWD/src:/app/src:ro -v $PWD/tests:/app/tests:ro -v $PWD/examples:/app/examples:ro \
+  -v $PWD/scripts:/app/scripts:ro -v $PWD/docs:/app/docs:ro pandoc-mcp:test \
   sh -c 'uv sync --frozen -q && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery dynamic \
          && uv run --frozen pytest -q -p no:cacheprovider --tool-discovery eager'
 ```

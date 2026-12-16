@@ -484,3 +484,9 @@ async def test_publishing_from_markdown(server, output_format, check):
             "contents": MARKDOWN, "output_format": output_format})
     assert result.structured_content["inline_content"] == "resource"
     assert check(blob(result))
+
+
+async def test_server_info_names_the_release(server):
+    """serverInfo.version is the package version (R18)"""
+    async with Client(server.create_mcp_app()) as client:
+        assert client.server_info.version == "0.2.0"

@@ -60,8 +60,8 @@ the owner to tag. This phase starts from phase 01's committed, reviewed result (
 
 ### 6. Client, docs and version
 
-- [ ] 6.1 Add `examples/contract_client.py` with `run_contract`-style helpers, following the kit's recipe. It needs mode detection, exact-name search, direct or proxied calls, `jsonschema` checks and branching on `isError` and `error.code`. It never reads `content[0]`; it reads the document block only as data. Its scenario follows R15. Over HTTP only, it also downloads the `inline=false` result by URL and checks its size; over stdio and memory, it checks only that `url` is present. Its CLI takes `--url` with the token from the environment, or `--stdio-command` (default `python -m pandoc_mcp.server --mode stdio`), and it never prints a URL (R15, D12). Add the `examples` mount to the in-image test command in README, ARCHITECTURE and notes.md#in-image-test-command. Verify: `tests/test_contract_client.py` runs it over memory, HTTP and stdio × 2 modes in-image.
-- [ ] 6.2 Add `scripts/gen_contract_docs.py` (with `--check`), and `docs/tool-contracts.md`, which holds:
+- [x] 6.1 Add `examples/contract_client.py` with `run_contract`-style helpers, following the kit's recipe. It needs mode detection, exact-name search, direct or proxied calls, `jsonschema` checks and branching on `isError` and `error.code`. It never reads `content[0]`; it reads the document block only as data. Its scenario follows R15. Over HTTP only, it also downloads the `inline=false` result by URL and checks its size; over stdio and memory, it checks only that `url` is present. Its CLI takes `--url` with the token from the environment, or `--stdio-command` (default `python -m pandoc_mcp.server --mode stdio`), and it never prints a URL (R15, D12). Add the `examples` mount to the in-image test command in README, ARCHITECTURE and notes.md#in-image-test-command. Verify: `tests/test_contract_client.py` runs it over memory, HTTP and stdio × 2 modes in-image.
+- [x] 6.2 Add `scripts/gen_contract_docs.py` (with `--check`), and `docs/tool-contracts.md`, which holds:
   - the generated field tables per reply and the generated error-code table;
   - how discovery works;
   - inline versus URL transfer, and which content block holds the document;
@@ -72,19 +72,19 @@ the owner to tag. This phase starts from phase 01's committed, reviewed result (
   - "Migrating to 0.2.0" with rollback.
 
   Link it from the README and ARCHITECTURE (R17, D13). Add the `scripts` mount to the in-image test command, as in 6.1. Verify: a test runs `gen_contract_docs.py --check`; editing a model description without regenerating fails it.
-- [ ] 6.3 Set the version to 0.2.0, have `service_version` read the package metadata, and add `CHANGELOG.md` with a 0.2.0 section covering the discovery default, schemas, codes, logs and migration (R18, D15). Verify: a test reads `serverInfo.version == "0.2.0"`; `uv lock --check` passes after the version bump.
-- [ ] 6.4 Update `docs/ARCHITECTURE.md`: the module table and diagram gain `replies.py` and `errors.py`, `results.py` becomes "error mapping (`tool_errors`/`finish`) and inline content", and "Extending" says a new tool declares `output_schema=output_schema(Model)`, runs its body in `tool_errors`/`finish`, and raises coded `ToolProblem`s (D5, D7). Verify: no ARCHITECTURE.md line describes the old raising `tool_errors()`.
+- [x] 6.3 Set the version to 0.2.0, have `service_version` read the package metadata, and add `CHANGELOG.md` with a 0.2.0 section covering the discovery default, schemas, codes, logs and migration (R18, D15). Verify: a test reads `serverInfo.version == "0.2.0"`; `uv lock --check` passes after the version bump.
+- [x] 6.4 Update `docs/ARCHITECTURE.md`: the module table and diagram gain `replies.py` and `errors.py`, `results.py` becomes "error mapping (`tool_errors`/`finish`) and inline content", and "Extending" says a new tool declares `output_schema=output_schema(Model)`, runs its body in `tool_errors`/`finish`, and raises coded `ToolProblem`s (D5, D7). Verify: no ARCHITECTURE.md line describes the old raising `tool_errors()`.
 
 ### 7. Verification
 
-- [ ] 7.1 Rebuild the image, so its version metadata says 0.2.0. Then run the checks and record each command and result (D14):
+- [x] 7.1 Rebuild the image, so its version metadata says 0.2.0. Then run the checks and record each command and result (D14):
   - the in-image suite in both modes, with notes.md's command;
   - `uv run ruff check`;
   - `uv lock --check`;
   - `uv run scripts/gen_contract_docs.py --check`.
 
   Verify: all pass, and the counts are recorded.
-- [ ] 7.2 Do the live run: rebuild the image and start a container with a throwaway token, then run the example client:
+- [x] 7.2 Do the live run: rebuild the image and start a container with a throwaway token, then run the example client:
   - over HTTP in dynamic mode and, after a restart with `MCP_TOOL_DISCOVERY=eager` set only in the container's environment, in eager mode;
   - over stdio with `--stdio-command "docker run -i --rm pandoc-mcp pandoc-mcp --mode stdio --tool-discovery <mode>"`, in both modes.
 

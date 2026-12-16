@@ -151,3 +151,21 @@ Diff base: `cbe8023` to `0406296`, working tree clean. Reviewers: contract ✅ �
 | I42 | Nit | scope | D3/R4: `bootstrap_instructions()` passes `has_detailed=True` instead of `bool(self.instructions)` | fixed: `has_detailed=bool(self.instructions)`; `test_server.py::test_bootstrap_without_detailed_instructions_omits_get_instructions` (failed before the fix) |
 
 After the round-2 fixes: a docx parity case failed once in about 60 runs because the zip's byte count changes when two calls fall in different seconds; `normalized()` now replaces the docx byte count, and 30 looped runs of the docx tests passed. Final runs (README command, `pandoc-mcp:test`): dynamic 112 passed; eager 53 passed, 59 skipped (protocol tests); `ruff check` clean; `uv lock --check` passed; local `uv run pytest` 15 passed, 97 skipped (no pandoc on the host).
+
+## 2026-12-15 · verification · phase 02
+Run on branch `feat/3-kit-upgrade-typed-contracts` before the phase 02 review commit (tasks 7.1 and 7.2; D14: no CI, recorded runs). The image was rebuilt first, so its metadata says 0.2.0.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| In-image suite, dynamic | README's in-image command (`pandoc-mcp:test`, mounts src, tests, examples, scripts, docs) | 193 passed |
+| In-image suite, eager | same command, `--tool-discovery eager` | 89 passed, 104 skipped (protocol, contract-client tests: dynamic pass only) |
+| Lint | `uv run ruff check` | All checks passed |
+| Lock | `uv lock --check` | passed (pandoc-mcp 0.2.0) |
+| Contract docs | `uv run scripts/gen_contract_docs.py --check` | up to date |
+| Local suite | `uv run pytest` (no pandoc on the host) | 35 passed, 158 skipped |
+| Live HTTP, dynamic | container from `pandoc-mcp:test` with a throwaway token; `examples/contract_client.py --url …` | exit 0: text, binary, inline=false and download, get_document, list_assets, error codes, upload flow |
+| Live HTTP, eager | same, restarted with `MCP_TOOL_DISCOVERY=eager` in the container's environment only (CMD `pandoc-mcp --mode http`) | exit 0, same checks |
+| Live stdio, dynamic and eager | `--stdio-command "docker run -i --rm pandoc-mcp:test pandoc-mcp --mode stdio --tool-discovery <mode>"` | exit 0 both: the common checks plus `needs_http` for upload links |
+| R14 log check | after each HTTP run, curl `/upload/<fake>` and `/documents/<fake id>/report.docx` (404 each), then grep `docker logs` | 0 lines with `/upload/`, `/documents/`, the token or the uploaded filename, in both modes |
+
+The live run used `pandoc-mcp:test`, not `pandoc-mcp` (`latest`), so it never replaced the image compose deploys (impl-review I2). Observed, not changed: FastMCP 4.2.10 requests `https://pypi.org/pypi/fastmcp/json` at startup to check for updates.
