@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: Kit v0.4.0 upgrade and progressive discovery (#2)
-status: impl-reviewed
+status: done
 branch: feat/3-kit-upgrade-typed-contracts
 base: cbe802375626caeb2c882903a8a2d21b9f5f0b7c
 delivers: [R1, R2, R3, R4, R5, R6, R7, R8]
