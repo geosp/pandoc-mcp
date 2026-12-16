@@ -13,14 +13,17 @@ from typing import Any
 # results.finish; output_validation_failed from mcp-service-kit.
 ERROR_CODES: dict[str, str] = {
     "invalid_arguments": "The arguments are wrong: a missing or extra input, invalid base64, "
-                         "an empty input, a path where an asset name belongs, a bad metadata "
-                         "key or an option that doesn't apply to the output format",
+                         "an empty input, an input format that can't be told, a reference that "
+                         "isn't a document id or URL, a path where an asset name belongs, an "
+                         "unknown asset kind, a bad metadata key, an option that doesn't apply "
+                         "to the output format, or an output_path without a file name",
     "unsupported_format": "Pandoc cannot read or write the format (PDF is never readable)",
     "input_too_large": "The input, or the input and its resources, exceed the size limit; "
                        "details.limit_bytes",
     "limit_exceeded": "A count limit: resources per conversion, files per upload link, or "
-                      "open upload links; details.limit",
-    "document_not_found": "No stored document with that id (expired, or never stored)",
+                      "open upload links (wait for some to expire); details.limit",
+    "document_not_found": "No stored document with that id (expired, or never stored), or "
+                          "none stored yet",
     "asset_not_found": "No asset of that kind and name; details.kind and details.available",
     "duplicate_resource": "Two resources have the same file name; details.filename",
     "local_paths_disabled": "input_path or output_path on a server that doesn't allow them "
@@ -29,7 +32,8 @@ ERROR_CODES: dict[str, str] = {
     "local_path_error": "input_path or output_path couldn't be read or written, e.g. "
                         "permission denied (local stdio servers)",
     "needs_http": "Upload links need the HTTP server",
-    "unknown_upload": "No open upload with that upload_id (unknown, or expired)",
+    "unknown_upload": "No upload with that upload_id: unknown, expired, or lost in a server "
+                      "restart",
     "conversion_failed": "Pandoc failed; the message has its error output, and details.hint a "
                          "suggestion when one applies",
     "conversion_timeout": "Pandoc did not finish within the server's timeout",

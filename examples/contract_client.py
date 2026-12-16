@@ -85,12 +85,14 @@ class Tools:
     async def call(self, name: str, arguments: dict[str, Any]) -> Any:
         """Call a tool the way this server's mode expects; return the raw result"""
         schema = await self.schema(name)
+        if schema is None:  # e.g. a pandoc-mcp before 0.2.0: there is no contract to check
+            raise ContractError(f"tool {name!r} advertises no outputSchema")
         if self.dynamic:
             result = await self.client.call_tool_mcp(
                 CALL_TOOL_NAME, {"name": name, "arguments": arguments})
         else:
             result = await self.client.call_tool_mcp(name, arguments)
-        if not result.is_error and schema is not None:
+        if not result.is_error:
             jsonschema.validate(result.structured_content, schema)
         return result
 

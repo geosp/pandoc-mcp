@@ -1,12 +1,12 @@
 ---
 phase: 2
 title: Typed tool contracts and v0.2.0 (#1)
-status: in-progress
+status: impl-reviewed
 branch: feat/3-kit-upgrade-typed-contracts
 base: eed0d7d61d36f1f4f2cbe2bdee77237ab56c6934
 delivers: [R9, R10, R11, R12, R13, R14, R15, R16, R17, R18]
 design_review: { status: passed, rounds: 2, last: 2026-12-15 }
-impl_review: { status: changes-requested, rounds: 1, last: 2026-12-15 }
+impl_review: { status: passed, rounds: 2, last: 2026-12-15 }
 approved: 2026-12-15
 ---
 
@@ -89,4 +89,4 @@ the owner to tag. This phase starts from phase 01's committed, reviewed result (
   - over stdio with `--stdio-command "docker run -i --rm pandoc-mcp pandoc-mcp --mode stdio --tool-discovery <mode>"`, in both modes.
 
   Then repeat the curl check from notes.md#r14 and grep `docker logs` for `/upload/` and `/documents/` (R14, R15). Verify: the client exits 0 in all four runs; the logs hold neither path; the record (no token, no URLs) goes in the PR.
-- [ ] 7.3 Commit, then run `/impl-review` for phase 02 and settle every Blocker and Major. Verify: `reviews.md` records phase 02 impl-review as passed.
+- [x] 7.3 Commit, then run `/impl-review` for phase 02 and settle every Blocker and Major. Verify: `reviews.md` records phase 02 impl-review as passed.

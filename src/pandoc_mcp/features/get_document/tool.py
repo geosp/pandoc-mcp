@@ -11,7 +11,7 @@ from pydantic import Field
 from ...pandoc_service import PandocService
 from ...replies import GetDocumentReply, output_schema
 from ...results import document_result, finish, tool_errors
-from ...runner import TEXT_EXTENSIONS
+from ...runner import is_text_document
 
 
 def register_tool(mcp: FastMCP, pandoc: PandocService) -> None:
@@ -35,8 +35,8 @@ def register_tool(mcp: FastMCP, pandoc: PandocService) -> None:
         """
         with tool_errors("get_document") as call:
             stored, metadata, data = pandoc.get_document(document)
-            text = (data.decode("utf-8", "replace") if stored.extension in TEXT_EXTENSIONS
-                    else None)
+            is_text = is_text_document(stored.extension, metadata.get("output_format"))
+            text = data.decode("utf-8", "replace") if is_text else None
             summary = [f"Document {stored.id}: {stored.filename} ({stored.size} bytes)",
                        f"Download: {stored.url}"]
             summary += [f"{key}: {value}" for key, value in metadata.items() if value]

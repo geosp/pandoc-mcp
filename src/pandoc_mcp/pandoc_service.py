@@ -116,8 +116,8 @@ class PandocService:
         extra_files = self._read_resources(resources or [], len(source.data))
         input_format = input_format or source.format
         if not input_format:
-            raise InvalidArguments("Cannot tell the input format: pass input_format, or a filename "
-                             "with a known extension (e.g. report.docx)")
+            raise InvalidArguments("Cannot tell the input format: pass input_format, or a "
+                                   "filename with a known extension (e.g. report.docx)")
         output_format = output_format.strip()
         self.runner.check_formats(input_format, output_format)
         pdf = base_format(output_format) == "pdf"

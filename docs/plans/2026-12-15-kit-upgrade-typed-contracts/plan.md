@@ -339,7 +339,7 @@ R1–R8 and [02](phases/02-typed-contracts.md) delivers R9–R18.
 | Phase | Title | Status | Tasks |
 | --- | --- | --- | --- |
 | 01 | Kit v0.4.0 upgrade and progressive discovery (#2) | done | 13/13 |
-| 02 | Typed tool contracts and v0.2.0 (#1) | in-progress | 17/18 |
+| 02 | Typed tool contracts and v0.2.0 (#1) | impl-reviewed | 18/18 |
 
 ## Decision log
 
@@ -350,3 +350,8 @@ R1–R8 and [02](phases/02-typed-contracts.md) delivers R9–R18.
   `examples` and `scripts` (notes.md#in-image-test-command). No requirement or decision changed.
 - 2026-12-15 · Phase 01 impl-review I2: the in-image test command builds `pandoc-mcp:test`, not
   `latest`, so test runs never replace the image compose deploys or the rollback tag's source.
+- 2026-12-15 · Phase 02 impl-review (D5, D7, R11, R14 mechanics; no requirement changed):
+  `output_schema()` inlines `$ref`s as FastMCP sends them (I50); only the runner's
+  `ConversionTimeout` is `conversion_timeout`, any other `TimeoutError` `internal_error` (I45);
+  get_document decides text by the writing format as convert does (I73); FastMCP's DEBUG
+  argument log is pinned at INFO (I74). notes.md#d5, #d7 and #d8 say how.

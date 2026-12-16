@@ -175,23 +175,26 @@ A failure the server anticipates has `isError: true`, the message as `content[0]
 may see. FastMCP clients raise `ToolError` with the message, as before typed contracts.
 `output_validation_failed` means the tool ran but its reply broke its own schema: reconcile the
 payload in `details`, and don't retry blindly. A `conversion_timeout` may succeed on a smaller
-input; most other codes need a changed request.
+input, and `limit_exceeded` for open upload links after waiting; most other codes need a changed
+request. On a local stdio server, a `local_path_error` from `output_path` (and an
+`internal_error`) can come after the document was stored: `get_document` with no id returns the
+latest document, so check it before converting again.
 
 <!-- generated:errors -->
 | Code | Meaning |
 | --- | --- |
-| `invalid_arguments` | The arguments are wrong: a missing or extra input, invalid base64, an empty input, a path where an asset name belongs, a bad metadata key or an option that doesn't apply to the output format |
+| `invalid_arguments` | The arguments are wrong: a missing or extra input, invalid base64, an empty input, an input format that can't be told, a reference that isn't a document id or URL, a path where an asset name belongs, an unknown asset kind, a bad metadata key, an option that doesn't apply to the output format, or an output_path without a file name |
 | `unsupported_format` | Pandoc cannot read or write the format (PDF is never readable) |
 | `input_too_large` | The input, or the input and its resources, exceed the size limit; details.limit_bytes |
-| `limit_exceeded` | A count limit: resources per conversion, files per upload link, or open upload links; details.limit |
-| `document_not_found` | No stored document with that id (expired, or never stored) |
+| `limit_exceeded` | A count limit: resources per conversion, files per upload link, or open upload links (wait for some to expire); details.limit |
+| `document_not_found` | No stored document with that id (expired, or never stored), or none stored yet |
 | `asset_not_found` | No asset of that kind and name; details.kind and details.available |
 | `duplicate_resource` | Two resources have the same file name; details.filename |
 | `local_paths_disabled` | input_path or output_path on a server that doesn't allow them (HTTP) |
 | `input_file_not_found` | input_path names no file (local stdio servers) |
 | `local_path_error` | input_path or output_path couldn't be read or written, e.g. permission denied (local stdio servers) |
 | `needs_http` | Upload links need the HTTP server |
-| `unknown_upload` | No open upload with that upload_id (unknown, or expired) |
+| `unknown_upload` | No upload with that upload_id: unknown, expired, or lost in a server restart |
 | `conversion_failed` | Pandoc failed; the message has its error output, and details.hint a suggestion when one applies |
 | `conversion_timeout` | Pandoc did not finish within the server's timeout |
 | `internal_error` | A server fault; the message names only the tool and the exception class |

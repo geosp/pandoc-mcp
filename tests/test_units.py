@@ -1,7 +1,9 @@
 import asyncio
 import errno
+import inspect
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -10,6 +12,7 @@ from fastmcp.exceptions import ToolError
 from mcp_service_kit.validation import OUTPUT_VALIDATION_FAILED
 from pydantic import ValidationError
 
+from pandoc_mcp import results
 from pandoc_mcp.assets import AssetLibrary
 from pandoc_mcp.config import PandocConfig
 from pandoc_mcp.documents import DocumentStore, safe_filename
@@ -206,8 +209,22 @@ def _raise_sites(tmp_path):
     unreadable = tmp_path / "secret.md"
     unreadable.write_text("x")
     unreadable.chmod(0)
+    big = tmp_path / "big.md"
+    big.write_text("x" * 200)
     read = svc._read_input
+
+    def convert(**args):
+        return asyncio.run(svc.convert("html", **args))
+
     return [
+        (lambda: read(None, None, None, str(big), None), "input_too_large",
+         "Input is larger than 100 bytes", {"limit_bytes": 100}),
+        (lambda: convert(contents_base64="aGk="), "invalid_arguments",
+         "Cannot tell the input format", None),
+        (lambda: convert(contents="x", reference_doc="default"), "invalid_arguments",
+         "reference_doc only applies", None),
+        (lambda: convert(contents="x", metadata={"bad key": "v"}), "invalid_arguments",
+         "Invalid metadata key", None),
         (lambda: read(None, None, None, None, None), "invalid_arguments", "Pass exactly one of",
          None),
         (lambda: read(None, "%%%", None, None, None), "invalid_arguments", "not valid base64",
@@ -366,5 +383,30 @@ def test_every_code_is_documented():
             yield sub
             yield from subclasses(sub)
     raised = {cls.code for cls in subclasses(ToolProblem)}
-    mapped = {"conversion_failed", "conversion_timeout", "internal_error", "invalid_arguments"}
+    mapped = set(re.findall(r'error_result\("(\w+)"', inspect.getsource(results)))
+    assert {"conversion_failed", "conversion_timeout", "internal_error"} <= mapped
     assert raised | mapped | {OUTPUT_VALIDATION_FAILED} == set(ERROR_CODES)
+
+
+async def test_cancelling_a_running_conversion_cancels_the_call(tmp_path, monkeypatch):
+    """A cancellation while pandoc runs reaches the caller as a cancellation (D7)"""
+    svc = _service(tmp_path)
+    started = asyncio.Event()
+
+    async def slow_run(*args, **kwargs):
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(svc.runner, "run", slow_run)
+
+    async def tool_body():
+        with tool_errors("convert_document") as call:
+            await svc.convert("html", contents="# Hi")
+        return finish(call, "convert_document")
+
+    task = asyncio.create_task(tool_body())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not list((tmp_path / "store").iterdir())  # nothing was stored

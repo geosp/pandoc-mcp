@@ -181,8 +181,10 @@ Rules:
   nulls included, so the existing equality assertions, such as check_upload's empty reply, still hold.
 - `metadata` dumps with `exclude_unset=True`, so it holds exactly the keys stored in `meta.json`,
   as today, and never 14 added nulls.
-- `output_schema=Model.model_json_schema()` produces `$defs` for the nested models. CONTRACT.md
-  says those are carried the same way in both modes.
+- Nested models produce `$defs`, which FastMCP inlines in every schema it sends, in both modes.
+  `output_schema()` inlines them the same way, with FastMCP's own `dereference_refs`, so the
+  advertised schema equals `output_schema(Model)` exactly and the docs are generated from it
+  (impl-review I50, I79).
 
 ## D7 · How a tool turns failures into results
 
@@ -202,7 +204,7 @@ async def convert_document(...) -> ToolResult:
 | --- | --- |
 | `ToolProblem` (from `errors.py`) | its `code`, its message as the text, `details` if any |
 | `ConversionError` | `conversion_failed`, today's "Pandoc failed: …" text plus the hint; `details.hint` when one matched |
-| `TimeoutError` | `conversion_timeout`, today's text (no `details`) |
+| `ConversionTimeout` (the runner's, a `TimeoutError` subclass) | `conversion_timeout`, today's text (no `details`). Any other `TimeoutError`, such as an OS-level ETIMEDOUT that names a path, is `internal_error` (impl-review I45) |
 | `pydantic.ValidationError` | `internal_error`: the reply model drifted (a server bug, not the caller's) |
 | any other `ValueError` | `invalid_arguments` with its message, which is today's behavior for every `ValueError` |
 | a raised `ToolError` | `invalid_arguments` with its text. A safety net: task 3.1 turns today's four raises (check_upload/tool.py:37, create_upload_link/tool.py:31,35,39) into coded `ToolProblem`s |
@@ -240,7 +242,7 @@ Each message stays as it is today. "Raised by" names the function that raises it
 | `needs_http` | `create_upload_link`: "Upload links need the HTTP server …" | — |
 | `unknown_upload` | `check_upload`: "Unknown or expired upload_id '…'" (also on stdio, where no upload exists) | — |
 | `conversion_failed` | `ConversionError` → "Pandoc failed: … {hint}" | `hint` (only when one matched) |
-| `conversion_timeout` | `TimeoutError` → "Pandoc did not finish within N s. Try a smaller …" | — |
+| `conversion_timeout` | the runner's `ConversionTimeout` → "Pandoc did not finish within N s. Try a smaller …" | — |
 | `internal_error` | a reply-model `ValidationError` or any non-`ValueError` exception → "<tool> failed (<ExceptionClass>)", logged by class only (notes.md#d7) | — |
 | `output_validation_failed` | the kit, when a reply breaks its schema | the kit's `structured_content` |
 

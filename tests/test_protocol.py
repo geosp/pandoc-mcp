@@ -83,9 +83,32 @@ async def test_eager_from_environment_only(app_config):
 # ------------------------------------------------------------------ R9, R10 · typed contracts
 
 def validate(result, schemas: dict, name: str) -> None:
-    """A success's structured content against the tool's advertised schema"""
+    """A success's structured content against the tool's advertised schema, which is open to
+    added keys: so every returned key must also be one the schema names (R9)"""
     assert result.is_error is False, result
     jsonschema.validate(result.structured_content, schemas[name])
+    assert_named(result.structured_content, schemas[name])
+
+
+def assert_named(value, schema: dict, where: str = "") -> None:
+    """Every key in `value` is a property its schema names, at every depth"""
+    for option in schema.get("anyOf", []):
+        if option.get("type") == type_name(value):
+            return assert_named(value, option, where)
+    if isinstance(value, dict) and "properties" in schema:
+        unnamed = set(value) - set(schema["properties"])
+        assert not unnamed or schema.get("additionalProperties") is True, (where, unnamed)
+        for key, item in value.items():
+            if key in schema["properties"]:
+                assert_named(item, schema["properties"][key], f"{where}.{key}")
+    elif isinstance(value, list) and "items" in schema:
+        for item in value:
+            assert_named(item, schema["items"], f"{where}[]")
+
+
+def type_name(value) -> str:
+    return {dict: "object", list: "array", str: "string", bool: "boolean",
+            type(None): "null"}.get(type(value), "number")
 
 
 @requires_pandoc

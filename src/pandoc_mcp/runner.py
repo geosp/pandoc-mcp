@@ -81,7 +81,18 @@ def is_binary(fmt: str) -> bool:
     return base_format(fmt) in BINARY_FORMATS
 
 
-TEXT_EXTENSIONS = (set(EXTENSIONS.values()) | {"rst", "org", "txt", "textile"}) - {"zip"}
+# Extensions of stored files that are UTF-8 text: those of the text output formats (not epub,
+# whose formats are binary), plus common text inputs
+TEXT_EXTENSIONS = ({ext for fmt, ext in EXTENSIONS.items() if fmt not in BINARY_FORMATS}
+                   | {"rst", "org", "txt", "textile"}) - {"zip"}
+
+
+def is_text_document(extension: str, output_format: str | None) -> bool:
+    """Whether a stored document is UTF-8 text: by the format that wrote it, the rule
+    convert_document applies, or by its extension when pandoc didn't write it (an upload)"""
+    if output_format:
+        return not is_binary(output_format)
+    return extension in TEXT_EXTENSIONS
 
 
 def mime_type_for(extension: str) -> str:

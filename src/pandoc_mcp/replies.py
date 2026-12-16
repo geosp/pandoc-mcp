@@ -12,6 +12,7 @@ Every tool's reply as a model: what the tools build and what they advertise
 
 from typing import Any, Literal
 
+from fastmcp.utilities.json_schema import dereference_refs
 from pydantic import BaseModel, ConfigDict, Field
 
 InlineContent = Literal["text", "resource", "none"]
@@ -134,20 +135,15 @@ class UploadStatusReply(_Reply):
 
 
 def output_schema(model: type[BaseModel]) -> dict[str, Any]:
-    """The schema a tool advertises: the model's, self-contained (every `$ref` inlined, as
-    FastMCP sends it) and open to added keys"""
-    schema = model.model_json_schema()
-    defs = schema.pop("$defs", {})
-    return _open(schema, defs)
+    """The schema a tool advertises: the model's, with `$ref`s inlined by FastMCP's own
+    resolver (as it sends schemas), and open to added keys"""
+    return _open(dereference_refs(model.model_json_schema()))
 
 
-def _open(node: Any, defs: dict[str, Any]) -> Any:
+def _open(node: Any) -> Any:
     if isinstance(node, list):
-        return [_open(item, defs) for item in node]
-    if not isinstance(node, dict):
-        return node
-    if "$ref" in node:
-        target = defs[node["$ref"].removeprefix("#/$defs/")]
-        return _open({**target, **{k: v for k, v in node.items() if k != "$ref"}}, defs)
-    return {key: _open(value, defs) for key, value in node.items()
-            if not (key == "additionalProperties" and value is False)}
+        return [_open(item) for item in node]
+    if isinstance(node, dict):
+        return {key: _open(value) for key, value in node.items()
+                if not (key == "additionalProperties" and value is False)}
+    return node

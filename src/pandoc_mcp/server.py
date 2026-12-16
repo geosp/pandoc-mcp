@@ -18,6 +18,10 @@ from .service import PandocMCPService
 
 logger = logging.getLogger(__name__)
 
+# FastMCP logs every call's arguments at DEBUG from this logger, so a download URL passed as
+# `document` or in `resources` would reach the log (R14). Pinned at INFO: the rest of DEBUG stays.
+logging.getLogger("fastmcp.server.mixins.mcp_operations").setLevel(logging.INFO)
+
 INSTRUCTIONS = """\
 This server converts documents between formats with Pandoc (markdown, html, docx, pdf, odt,
 epub, pptx, latex, rst, typst, asciidoc, ipynb and more).

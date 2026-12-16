@@ -156,7 +156,14 @@ class PandocMCPService(BaseService):
                                     status_code=400)
             stored = []
             for filename, data in files:
-                document = pandoc.store_upload(data, filename, grant.upload_id)
+                try:
+                    document = pandoc.store_upload(data, filename, grant.upload_id)
+                except OSError as e:
+                    # by class only: the message holds <output_dir>/<id>/<filename> (R14)
+                    logger.error(f"upload failed ({type(e).__name__})")
+                    return JSONResponse({"error": "the server could not store the file",
+                                         "files": stored, "remaining": grant.remaining},
+                                        status_code=500)
                 pandoc.uploads.record(grant, document.id)
                 stored.append({"filename": document.filename, "size": document.size})
                 # no filename: with the id it would make the document's download URL (R14)

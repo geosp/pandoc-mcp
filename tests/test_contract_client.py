@@ -38,3 +38,17 @@ def test_cli_over_stdio_prints_no_urls(app_config, mode):
     assert run.returncode == 0, run.stdout + run.stderr
     assert "ok: error codes" in run.stdout
     assert "http" not in run.stdout and "/documents/" not in run.stdout
+
+
+async def test_a_tool_without_a_schema_is_a_contract_failure():
+    """Against a server that advertises no outputSchema the client stops, not skips (R15)"""
+    from types import SimpleNamespace
+
+    from examples.contract_client import ContractError, Tools
+
+    class OldServer:
+        async def list_tools(self):
+            return [SimpleNamespace(name="list_assets", output_schema=None)]
+
+    with pytest.raises(ContractError, match="advertises no outputSchema"):
+        await Tools(OldServer()).call("list_assets", {})

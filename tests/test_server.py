@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import logging
+import re
 import struct
 import subprocess
 import zipfile
@@ -306,6 +307,8 @@ async def test_upload_link_expires_and_limits(app_config):
             assert over.structured_content == {"error": {
                 "code": "limit_exceeded", "message": "max_files can be at most 3",
                 "details": {"limit": 3}}}
+            with pytest.raises(ToolError, match="at most 3"):
+                await client.call_tool("create_upload_link", {"max_files": 4})
             link = await client.call_tool("create_upload_link", {"max_files": 1})
             url = link.structured_content["upload_url"]
             too_many = await http.post(url, files=[("file", ("a.md", b"a")), ("file", ("b.md", b"b"))])
@@ -374,6 +377,8 @@ async def test_timeout_is_enforced(server):
 @pytest.mark.parametrize("output_format, limits, inline, expected", [
     ("html", {}, True, ("text", None)),
     ("docx", {}, True, ("resource", None)),
+    ("epub", {}, True, ("resource", None)),
+    ("rtf", {}, True, ("text", None)),
     ("docx", {}, False, ("none", "not_requested")),
     ("html", {}, False, ("none", "not_requested")),
     ("docx", {"max_inline_bytes": 10}, True, ("none", "too_large")),
@@ -441,7 +446,7 @@ async def test_upload_log_has_no_filename_or_token(app_config, caplog):
     assert response.status_code == 200
     # the server's lines only: the test's own httpx client logs the URL it requested
     server_log = "\n".join(r.getMessage() for r in caplog.records if r.name != "httpx")
-    assert "Stored upload" in server_log
+    assert re.search(r"Stored upload [0-9a-f]{32} \(4 bytes\)", server_log)  # id and size
     assert "quarterly-secret" not in server_log and token not in server_log
     assert "/upload/" not in server_log
 
@@ -537,3 +542,52 @@ async def test_generated_docs_describe_the_advertised_schemas(server, tool_disco
         schemas = await contracts(client, tool_discovery)
     for name, model in REPLIES.items():
         assert schemas[name] == output_schema(model), name
+
+
+
+async def test_debug_logs_hold_no_call_arguments(server, tool_discovery):
+    """FastMCP logs call_tool arguments at DEBUG; a URL passed as `document` stays out (R14)"""
+    from fastmcp.utilities.logging import temporary_log_level
+
+    records = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    # on the logger that writes the line: configuring "fastmcp" replaces its own handlers
+    operations = logging.getLogger("fastmcp.server.mixins.mcp_operations")
+    handler = Capture(level=logging.DEBUG)
+    operations.addHandler(handler)
+    try:
+        async with open_client(server) as client:
+            made = await client.call_tool("convert_document", {
+                "contents": MARKDOWN, "output_format": "html"})
+            url = made.structured_content["url"]
+            with temporary_log_level("DEBUG"):
+                await client.call_tool("get_document", {"document": url})
+    finally:
+        operations.removeHandler(handler)
+    # without the pin this captures "Handler called: call_tool get_document with {...url...}"
+    assert not any("/documents/" in line for line in records)
+
+
+async def test_upload_store_failure_keeps_the_path_out(app_config, caplog, monkeypatch):
+    """An OSError while storing an upload is a 500, logged by class only (R14)"""
+    secret = "/data/documents/0123456789abcdef0123456789abcdef/quarterly-secret.md"
+
+    def full_disk(data, filename, upload_id):
+        raise OSError(28, "No space left on device", secret)
+
+    async with http_server(app_config) as (server, client, http):
+        monkeypatch.setattr(server.service.pandoc, "store_upload", full_disk)
+        async with client:
+            link = await client.call_tool("create_upload_link", {"max_files": 1})
+            with caplog.at_level(logging.DEBUG):
+                response = await http.post(
+                    link.structured_content["upload_url"].removeprefix(BASE_URL),
+                    files={"file": ("quarterly-secret.md", b"# Hi")})
+    assert response.status_code == 500
+    assert "error" in response.json() and secret not in response.text
+    server_log = "\n".join(r.getMessage() for r in caplog.records if r.name != "httpx")
+    assert "upload failed (OSError)" in server_log and "quarterly-secret" not in server_log
